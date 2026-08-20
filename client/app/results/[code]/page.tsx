@@ -1,6 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   ArrowLeft,
@@ -20,13 +25,15 @@ import {
 } from "next/navigation";
 
 import { getQuiz } from "@/lib/api";
+import { getSocket } from "@/lib/socket";
+import { readPlayerId } from "@/lib/player";
 
-type Player = {
-  id?: string;
-  socketId?: string;
-  name: string;
-  score: number;
-};
+import type { PublicPlayer } from "@/lib/events";
+
+/* The stored id cannot change while this page is open. */
+function subscribeToNothing() {
+  return () => {};
+}
 
 export default function ResultsPage() {
   const params = useParams();
@@ -39,26 +46,31 @@ export default function ResultsPage() {
     searchParams.get("host") === "true";
 
   const [players, setPlayers] =
-    useState<Player[]>([]);
+    useState<PublicPlayer[]>([]);
 
   const [title, setTitle] =
     useState("Quiz Results");
 
-  const [playerName, setPlayerName] =
-    useState("");
+  /*
+   * Players are matched on their stored id, never on their
+   * display name: two people called "Sam" both deserve to
+   * see their own row highlighted.
+   *
+   * localStorage is an external store, and reading it this
+   * way keeps the prerendered markup free of it.
+   */
+  const storedPlayerId = useSyncExternalStore(
+    subscribeToNothing,
+    readPlayerId,
+    () => ""
+  );
+
+  const myPlayerId = isHost
+    ? ""
+    : storedPlayerId;
 
   const [loading, setLoading] =
     useState(true);
-
-  useEffect(() => {
-    if (!isHost) {
-      setPlayerName(
-        localStorage.getItem(
-          "jigyasa_player_name"
-        ) ?? ""
-      );
-    }
-  }, [isHost]);
 
   useEffect(() => {
     async function loadResults() {
@@ -71,12 +83,10 @@ export default function ResultsPage() {
         );
 
         const sortedPlayers = [
-          ...(result.quiz.players || []),
+          ...((result.quiz.players ??
+            []) as PublicPlayer[]),
         ].sort(
-          (
-            a: Player,
-            b: Player
-          ) => b.score - a.score
+          (a, b) => b.score - a.score
         );
 
         setPlayers(
@@ -97,23 +107,59 @@ export default function ResultsPage() {
     loadResults();
   }, [code]);
 
+  /*
+   * Players who finish early open this page while others are
+   * still answering, so the board keeps updating live.
+   */
+  useEffect(() => {
+    const socket = getSocket();
+
+    const onLeaderboard = (
+      nextPlayers: PublicPlayer[]
+    ) => {
+      setPlayers(nextPlayers);
+    };
+
+    socket.on(
+      "leaderboard_updated",
+      onLeaderboard
+    );
+
+    socket.on(
+      "quiz_finished",
+      onLeaderboard
+    );
+
+    return () => {
+      socket.off(
+        "leaderboard_updated",
+        onLeaderboard
+      );
+
+      socket.off(
+        "quiz_finished",
+        onLeaderboard
+      );
+    };
+  }, []);
+
   // ==================================================
   // PLAYER RESULT
   // ==================================================
 
   const myPlayer = useMemo(() => {
-    if (isHost || !playerName) {
+    if (isHost || !myPlayerId) {
       return null;
     }
 
     return players.find(
       (player) =>
-        player.name ===
-        playerName
+        player.playerId ===
+        myPlayerId
     );
   }, [
     players,
-    playerName,
+    myPlayerId,
     isHost,
   ]);
 
@@ -121,8 +167,8 @@ export default function ResultsPage() {
     myPlayer
       ? players.findIndex(
           (player) =>
-            player.name ===
-            myPlayer.name
+            player.playerId ===
+            myPlayer.playerId
         ) + 1
       : null;
 
@@ -462,16 +508,12 @@ export default function ResultsPage() {
 
                   const isMe =
                     !isHost &&
-                    player.name ===
-                      playerName;
+                    player.playerId ===
+                      myPlayerId;
 
                   return (
                     <motion.div
-                      key={
-                        player.id ||
-                        player.socketId ||
-                        `${player.name}-${index}`
-                      }
+                      key={player.playerId}
                       initial={{
                         opacity: 0,
                         y: 15,
@@ -614,7 +656,7 @@ export default function ResultsPage() {
                 </p>
 
                 <p className="form-description mt-2">
-                  We couldn't find any players for this quiz.
+                  We couldn&apos;t find any players for this quiz.
                 </p>
 
               </div>
@@ -629,16 +671,12 @@ export default function ResultsPage() {
 
                   const isMe =
                     !isHost &&
-                    player.name ===
-                      playerName;
+                    player.playerId ===
+                      myPlayerId;
 
                   return (
                     <motion.div
-                      key={
-                        player.id ||
-                        player.socketId ||
-                        `${player.name}-${index}`
-                      }
+                      key={player.playerId}
                       initial={{
                         opacity: 0,
                         x: -10,
@@ -759,7 +797,7 @@ export default function ResultsPage() {
           {isHost ? (
 
             <Link
-              href="/create"
+              href="/host/create"
               className="btn btn-primary flex flex-1 items-center justify-center gap-2"
             >
               <RotateCcw size={16} />

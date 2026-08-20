@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
+import { getPlayerId, setPlayerName } from "@/lib/player";
+
 export default function JoinPage() {
   const router = useRouter();
 
@@ -21,10 +23,13 @@ export default function JoinPage() {
       return;
     }
 
-    localStorage.setItem(
-      "jigyasa_player_name",
-      cleanName
-    );
+    setPlayerName(cleanName);
+
+    /*
+     * Mint the identity here so the lobby, the quiz and the
+     * results page all talk about the same player.
+     */
+    getPlayerId();
 
     router.push(
       `/lobby/${cleanCode}?name=${encodeURIComponent(

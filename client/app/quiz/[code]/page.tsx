@@ -13,20 +13,32 @@ import {
 } from "next/navigation";
 
 import { getSocket } from "@/lib/socket";
+import { getPlayerId, getPlayerName } from "@/lib/player";
 
-type Question = {
-  id: string;
-  text: string;
-  options: string[];
-  duration: number;
-};
+import type {
+  AnswerResultPayload,
+  PlayerState,
+  PublicQuestion,
+  QuestionStartedPayload,
+} from "@/lib/events";
 
-type AnswerResult = {
-  correct: boolean;
-  points: number;
-  totalScore?: number;
-  expired?: boolean;
-};
+/*
+ * SELF-PACED PLAYER SCREEN
+ *
+ * The player owns their question: nobody else can advance
+ * them and the server never pushes a question they did not
+ * ask for.
+ *
+ * There is exactly one way forward, in two explicit steps:
+ *
+ *   choose an option -> submit_answer -> answer_result
+ *   -> next_question (or player_finished on the last one)
+ *
+ * The countdown below is display only. Whether an answer was
+ * in time is decided by the server against the timestamp it
+ * stored for this player, so a paused tab or a slow clock
+ * cannot buy extra seconds.
+ */
 
 export default function QuizPage() {
   const params = useParams();
@@ -35,7 +47,7 @@ export default function QuizPage() {
   const code = String(params.code).toUpperCase();
 
   const [question, setQuestion] =
-    useState<Question | null>(null);
+    useState<PublicQuestion | null>(null);
 
   const [questionNumber, setQuestionNumber] =
     useState(0);
@@ -43,8 +55,17 @@ export default function QuizPage() {
   const [totalQuestions, setTotalQuestions] =
     useState(0);
 
+  const [startedAt, setStartedAt] =
+    useState<number | null>(null);
+
   const [selected, setSelected] =
     useState<number | null>(null);
+
+  const [answered, setAnswered] =
+    useState(false);
+
+  const [result, setResult] =
+    useState<AnswerResultPayload | null>(null);
 
   const [timeLeft, setTimeLeft] =
     useState(0);
@@ -52,99 +73,31 @@ export default function QuizPage() {
   const [score, setScore] =
     useState(0);
 
-  const [answerSubmitted, setAnswerSubmitted] =
-    useState(false);
-
-  const [correct, setCorrect] =
-    useState<boolean | null>(null);
-
-  const [pointsEarned, setPointsEarned] =
-    useState(0);
-
-  const [expired, setExpired] =
+  const [busy, setBusy] =
     useState(false);
 
   const [loading, setLoading] =
     useState(true);
 
+  const [connected, setConnected] =
+    useState(false);
+
   const [error, setError] =
     useState("");
 
-  const [submitting, setSubmitting] =
-    useState(false);
-
   /*
-   * Server timestamp for the current question.
+   * The question the timer has already auto-submitted, so a
+   * 250ms tick can never fire the same submission twice.
    */
-  const questionStartedAt =
+  const autoSubmittedFor =
     useRef<number | null>(null);
 
-  /*
-   * Prevent the timer from submitting
-   * the same question multiple times.
-   */
-  const timerTriggered =
-    useRef(false);
-
-  /*
-   * Prevent multiple next/finish requests.
-   */
-  const movingNext =
-    useRef(false);
-
-  /*
-   * Whether the player is reconnecting.
-   */
-  const reconnecting =
-    useRef(false);
-
-  // ==================================================
-  // REJOIN CURRENT QUIZ
-  // ==================================================
-
-  const rejoinQuiz = useCallback(() => {
-    const socket = getSocket();
-
-    const playerName =
-      localStorage.getItem(
-        "jigyasa_player_name",
-      );
-
-    if (!playerName) {
-      router.replace(
-        `/join?code=${code}`,
-      );
-
-      return;
-    }
-
-    socket.emit(
-      "join_quiz",
-      {
-        code,
-        name: playerName,
-      },
-    );
+  const goToResults = useCallback(() => {
+    router.replace(`/results/${code}`);
   }, [code, router]);
 
   // ==================================================
-  // REQUEST CURRENT QUESTION
-  // ==================================================
-
-  const requestCurrentQuestion =
-    useCallback(() => {
-      const socket = getSocket();
-
-      socket.emit(
-        "get_current_question",
-        {
-          code,
-        },
-      );
-    }, [code]);
-
-  // ==================================================
-  // SOCKET EVENTS
+  // SOCKET
   // ==================================================
 
   useEffect(() => {
@@ -152,85 +105,78 @@ export default function QuizPage() {
 
     let cancelled = false;
 
+    const applyQuestion = (
+      data: QuestionStartedPayload,
+    ) => {
+      autoSubmittedFor.current = null;
+
+      setQuestion(data.question);
+      setQuestionNumber(data.questionNumber);
+      setTotalQuestions(data.totalQuestions);
+      setStartedAt(data.startedAt);
+      setAnswered(data.answered);
+      setSelected(null);
+      setResult(null);
+      setBusy(false);
+      setError("");
+      setLoading(false);
+    };
+
     // ==============================================
     // QUESTION STARTED
     // ==============================================
 
     const onQuestion = (
-      data: {
-        question: Question;
-        questionNumber: number;
-        totalQuestions: number;
-        startedAt: number;
-      },
+      data: QuestionStartedPayload,
     ) => {
       if (cancelled) {
         return;
       }
 
-      questionStartedAt.current =
-        data.startedAt;
+      applyQuestion(data);
+    };
 
-      timerTriggered.current =
-        false;
+    // ==============================================
+    // STATE SYNC
+    // ==============================================
+    //
+    // Sent after every join, so a refresh or a dropped
+    // connection lands back on the same question with the
+    // time that is genuinely left on it.
 
-      movingNext.current =
-        false;
+    const onStateSync = (
+      state: PlayerState,
+    ) => {
+      if (cancelled) {
+        return;
+      }
 
-      reconnecting.current =
-        false;
+      setScore(state.score);
 
-      setQuestion(
-        data.question,
-      );
+      if (
+        state.status === "finished" ||
+        state.finished
+      ) {
+        goToResults();
+        return;
+      }
 
-      setQuestionNumber(
-        data.questionNumber,
-      );
+      if (state.status === "lobby") {
+        router.replace(`/lobby/${code}`);
+        return;
+      }
 
-      setTotalQuestions(
-        data.totalQuestions,
-      );
+      if (!state.question) {
+        return;
+      }
 
-      setSelected(null);
-
-      setAnswerSubmitted(
-        false,
-      );
-
-      setCorrect(null);
-
-      setPointsEarned(0);
-
-      setExpired(false);
-
-      setSubmitting(false);
-
-      setError("");
-
-      /*
-       * Calculate remaining time using
-       * the server timestamp.
-       */
-      const elapsed =
-        Math.floor(
-          (Date.now() -
-            data.startedAt) /
-            1000,
-        );
-
-      const remaining =
-        Math.max(
-          0,
-          data.question.duration -
-            elapsed,
-        );
-
-      setTimeLeft(
-        remaining,
-      );
-
-      setLoading(false);
+      applyQuestion({
+        question: state.question,
+        questionNumber: state.questionNumber,
+        totalQuestions: state.totalQuestions,
+        startedAt: state.startedAt ?? Date.now(),
+        answered: state.answered,
+      });
     };
 
     // ==============================================
@@ -238,115 +184,20 @@ export default function QuizPage() {
     // ==============================================
 
     const onAnswerResult = (
-      data: AnswerResult,
+      data: AnswerResultPayload,
     ) => {
       if (cancelled) {
         return;
       }
 
-      setAnswerSubmitted(
-        true,
-      );
-
-      setSubmitting(
-        false,
-      );
-
-      setCorrect(
-        data.correct,
-      );
-
-      setPointsEarned(
-        data.points,
-      );
-
-      /*
-       * Always prefer the score calculated
-       * by the server.
-       */
-      if (
-        typeof data.totalScore ===
-        "number"
-      ) {
-        setScore(
-          data.totalScore,
-        );
-      } else {
-        setScore(
-          (current) =>
-            current +
-            data.points,
-        );
-      }
-
-      if (data.expired) {
-        setExpired(true);
-        setTimeLeft(0);
-      }
-
-      /*
-       * IMPORTANT:
-       *
-       * If the user pressed Next before
-       * answer_result arrived, continue
-       * directly from here.
-       *
-       * We intentionally do NOT use another
-       * useEffect for this transition.
-       */
-      if (movingNext.current) {
-        const isLastQuestion =
-          questionNumber >=
-          totalQuestions;
-
-        window.setTimeout(() => {
-          if (cancelled) {
-            return;
-          }
-
-          if (isLastQuestion) {
-            socket.emit(
-              "player_finished",
-              {
-                code,
-              },
-            );
-
-            movingNext.current =
-              false;
-
-            return;
-          }
-
-          socket.emit(
-            "next_question",
-            {
-              code,
-            },
-          );
-        }, 350);
-      }
+      setAnswered(true);
+      setBusy(false);
+      setResult(data);
+      setScore(data.totalScore);
     };
 
     // ==============================================
-    // PLAYER FINISHED
-    // ==============================================
-
-    const onPlayerFinished = () => {
-      if (cancelled) {
-        return;
-      }
-
-      movingNext.current =
-        false;
-
-      router.replace(
-        `/results/${code}`,
-      );
-    };
-
-    // ==============================================
-    // QUIZ FINISHED BY HOST
+    // FINISHED
     // ==============================================
 
     const onFinished = () => {
@@ -354,12 +205,7 @@ export default function QuizPage() {
         return;
       }
 
-      movingNext.current =
-        false;
-
-      router.replace(
-        `/results/${code}`,
-      );
+      goToResults();
     };
 
     // ==============================================
@@ -375,426 +221,195 @@ export default function QuizPage() {
         return;
       }
 
-      console.error(
-        "Quiz socket error:",
-        message,
-      );
+      console.error("Quiz socket error:", message);
 
       setError(message);
-
-      setSubmitting(false);
-
-      movingNext.current =
-        false;
+      setBusy(false);
     };
 
     // ==============================================
-    // CONNECT
+    // CONNECT / DISCONNECT
     // ==============================================
+    //
+    // Every connection gets a new socket.id, so the player
+    // re-identifies with the id their browser owns. The
+    // server treats that as a reconnection and never adds a
+    // second row for them.
 
     const onConnect = () => {
       if (cancelled) {
         return;
       }
 
-      reconnecting.current =
-        false;
+      const name = getPlayerName();
 
-      /*
-       * Every connection can have a
-       * different socket.id.
-       *
-       * Therefore re-identify the player.
-       */
-      rejoinQuiz();
+      if (!name) {
+        router.replace(`/join?code=${code}`);
+        return;
+      }
+
+      setConnected(true);
+      setError("");
+
+      socket.emit("join_quiz", {
+        code,
+        playerId: getPlayerId(),
+        name,
+      });
     };
-
-    // ==============================================
-    // DISCONNECT
-    // ==============================================
 
     const onDisconnect = () => {
       if (cancelled) {
         return;
       }
 
-      reconnecting.current =
-        true;
-
-      setError(
-        "Connection lost. Reconnecting...",
-      );
+      setConnected(false);
+      setBusy(false);
+      setError("Connection lost. Reconnecting...");
     };
 
-    socket.on(
-      "question_started",
-      onQuestion,
-    );
+    socket.on("question_started", onQuestion);
+    socket.on("state_sync", onStateSync);
+    socket.on("answer_result", onAnswerResult);
+    socket.on("player_finished", onFinished);
+    socket.on("quiz_finished", onFinished);
+    socket.on("error_message", onError);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
 
-    socket.on(
-      "answer_result",
-      onAnswerResult,
-    );
-
-    socket.on(
-      "player_finished",
-      onPlayerFinished,
-    );
-
-    socket.on(
-      "quiz_finished",
-      onFinished,
-    );
-
-    socket.on(
-      "error_message",
-      onError,
-    );
-
-    socket.on(
-      "connect",
-      onConnect,
-    );
-
-    socket.on(
-      "disconnect",
-      onDisconnect,
-    );
-
-    // ==============================================
-    // INITIAL CONNECTION
-    // ==============================================
-
-    if (!socket.connected) {
-      socket.connect();
+    if (socket.connected) {
+      onConnect();
     } else {
-      /*
-       * Socket is already connected.
-       * Still rejoin because this page may
-       * have been opened after the lobby.
-       */
-      rejoinQuiz();
+      socket.connect();
     }
 
     return () => {
       cancelled = true;
 
-      socket.off(
-        "question_started",
-        onQuestion,
-      );
-
-      socket.off(
-        "answer_result",
-        onAnswerResult,
-      );
-
-      socket.off(
-        "player_finished",
-        onPlayerFinished,
-      );
-
-      socket.off(
-        "quiz_finished",
-        onFinished,
-      );
-
-      socket.off(
-        "error_message",
-        onError,
-      );
-
-      socket.off(
-        "connect",
-        onConnect,
-      );
-
-      socket.off(
-        "disconnect",
-        onDisconnect,
-      );
+      socket.off("question_started", onQuestion);
+      socket.off("state_sync", onStateSync);
+      socket.off("answer_result", onAnswerResult);
+      socket.off("player_finished", onFinished);
+      socket.off("quiz_finished", onFinished);
+      socket.off("error_message", onError);
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
     };
-  }, [
-    code,
-    rejoinQuiz,
-    router,
-    questionNumber,
-    totalQuestions,
-  ]);
+  }, [code, goToResults, router]);
+
+  // ==================================================
+  // SUBMIT ANSWER
+  // ==================================================
+
+  const submitAnswer = useCallback(
+    (answer: number) => {
+      const socket = getSocket();
+
+      if (!socket.connected) {
+        setError(
+          "Connection lost. Please wait for reconnection.",
+        );
+
+        return;
+      }
+
+      setBusy(true);
+
+      socket.emit("submit_answer", {
+        code,
+        answer,
+      });
+    },
+    [code],
+  );
 
   // ==================================================
   // TIMER
   // ==================================================
+  //
+  // Purely a display of the server's clock. When it runs
+  // out the unanswered question is submitted as -1 once,
+  // and the server is what decides it expired.
 
   useEffect(() => {
-    if (!question) {
+    if (!question || startedAt === null) {
       return;
     }
 
-    /*
-     * Use an interval only to DISPLAY
-     * the remaining server time.
-     */
-    const interval =
-      window.setInterval(() => {
-        if (
-          questionStartedAt.current ===
-          null
-        ) {
-          return;
-        }
-
-        const elapsed =
-          Math.floor(
-            (Date.now() -
-              questionStartedAt.current) /
-              1000,
-          );
-
-        const remaining =
-          Math.max(
-            0,
-            question.duration -
-              elapsed,
-          );
-
-        setTimeLeft(
-          remaining,
-        );
-
-        /*
-         * TIMER EXPIRED
-         *
-         * Ask the server to submit
-         * an expired answer.
-         */
-        if (
-          remaining <= 0 &&
-          !timerTriggered.current &&
-          !answerSubmitted &&
-          !submitting
-        ) {
-          timerTriggered.current =
-            true;
-
-          submitAnswer(true);
-        }
-      }, 250);
-
-    return () =>
-      window.clearInterval(
-        interval,
+    const tick = () => {
+      const elapsed = Math.floor(
+        (Date.now() - startedAt) / 1000,
       );
+
+      const remaining = Math.max(
+        0,
+        question.duration - elapsed,
+      );
+
+      setTimeLeft(remaining);
+
+      if (
+        remaining <= 0 &&
+        !answered &&
+        !busy &&
+        autoSubmittedFor.current !== questionNumber
+      ) {
+        autoSubmittedFor.current = questionNumber;
+
+        submitAnswer(-1);
+      }
+    };
+
+    tick();
+
+    const interval = window.setInterval(tick, 250);
+
+    return () => window.clearInterval(interval);
   }, [
     question,
-    answerSubmitted,
-    submitting,
+    startedAt,
+    answered,
+    busy,
+    questionNumber,
+    submitAnswer,
   ]);
 
   // ==================================================
-  // SELECT ANSWER
+  // ACTIONS
   // ==================================================
 
-  function selectAnswer(
-    index: number,
-  ) {
-    /*
-     * Selecting an answer does NOT
-     * submit it.
-     *
-     * User can change:
-     *
-     * A → B → C → D
-     *
-     * until Next is pressed.
-     */
-    if (
-      answerSubmitted ||
-      submitting ||
-      movingNext.current ||
-      timeLeft <= 0
-    ) {
+  const isLastQuestion =
+    totalQuestions > 0 &&
+    questionNumber >= totalQuestions;
+
+  function selectAnswer(index: number) {
+    if (answered || busy || timeLeft <= 0) {
       return;
     }
 
     setSelected(index);
   }
 
-  // ==================================================
-  // SUBMIT CURRENT ANSWER
-  // ==================================================
-
-  function submitAnswer(
-    automatic = false,
-  ) {
-    if (
-      submitting ||
-      answerSubmitted
-    ) {
+  function lockAnswer() {
+    if (answered || busy || selected === null) {
       return;
     }
 
-    const socket = getSocket();
-
-    /*
-     * Make sure the player is identified.
-     */
-    if (!socket.connected) {
-      setError(
-        "Connection lost. Please wait for reconnection.",
-      );
-
-      return;
-    }
-
-    setSubmitting(true);
-
-    /*
-     * -1 means:
-     *
-     * no answer / timer expired
-     */
-    socket.emit(
-      "submit_answer",
-      {
-        code,
-        answer:
-          selected ?? -1,
-      },
-    );
-
-    /*
-     * Automatic submission means the
-     * timer expired.
-     *
-     * After answer_result arrives,
-     * the player will automatically
-     * move forward.
-     */
-    if (automatic) {
-      movingNext.current =
-        true;
-    }
+    submitAnswer(selected);
   }
 
-  // ==================================================
-  // NEXT QUESTION
-  // ==================================================
-
-  function nextQuestion() {
-    /*
-     * Don't allow Next without an answer
-     * while the timer is still running.
-     *
-     * When the timer has expired,
-     * -1 is submitted automatically.
-     */
-    if (
-      selected === null &&
-      timeLeft > 0
-    ) {
-      return;
-    }
-
-    /*
-     * Prevent duplicate requests.
-     */
-    if (
-      submitting ||
-      movingNext.current
-    ) {
-      return;
-    }
-
-    movingNext.current =
-      true;
-
-    /*
-     * If the answer has not been submitted,
-     * submit it first.
-     *
-     * onAnswerResult() will then request
-     * the next question.
-     */
-    if (!answerSubmitted) {
-      submitAnswer();
-      return;
-    }
-
-    /*
-     * This branch is useful if the answer
-     * has already been submitted.
-     */
-    const socket = getSocket();
-
-    const isLastQuestion =
-      questionNumber >=
-      totalQuestions;
-
-    if (isLastQuestion) {
-      socket.emit(
-        "player_finished",
-        {
-          code,
-        },
-      );
-
-      return;
-    }
-
-    socket.emit(
-      "next_question",
-      {
-        code,
-      },
-    );
-  }
-
-  // ==================================================
-  // FINISH QUIZ
-  // ==================================================
-
-  function submitQuiz() {
-    if (
-      submitting ||
-      movingNext.current
-    ) {
+  function goNext() {
+    if (!answered || busy) {
       return;
     }
 
     const socket = getSocket();
 
-    /*
-     * If the final answer hasn't been
-     * submitted yet, submit it first.
-     */
-    if (!answerSubmitted) {
-      if (
-        selected === null &&
-        timeLeft > 0
-      ) {
-        return;
-      }
-
-      movingNext.current =
-        true;
-
-      submitAnswer();
-
-      return;
-    }
-
-    /*
-     * Final answer is already submitted.
-     */
-    movingNext.current =
-      true;
+    setBusy(true);
 
     socket.emit(
-      "player_finished",
-      {
-        code,
-      },
+      isLastQuestion ? "player_finished" : "next_question",
+      { code },
     );
   }
 
@@ -802,10 +417,7 @@ export default function QuizPage() {
   // LOADING
   // ==================================================
 
-  if (
-    loading &&
-    !question
-  ) {
+  if (loading && !question) {
     return (
       <main className="page-texture">
         <section className="center-page">
@@ -815,44 +427,15 @@ export default function QuizPage() {
             </div>
 
             <h1 className="form-title">
-              {reconnecting.current
-                ? "Reconnecting..."
-                : "Loading..."}
+              {connected
+                ? "Loading..."
+                : "Connecting..."}
             </h1>
 
             <p className="form-description">
-              {reconnecting.current
-                ? "Restoring your quiz session."
-                : "Getting your question ready."}
-            </p>
-          </div>
-        </section>
-      </main>
-    );
-  }
-
-  // ==================================================
-  // ERROR
-  // ==================================================
-
-  if (
-    error &&
-    !question
-  ) {
-    return (
-      <main className="page-texture">
-        <section className="center-page">
-          <div className="form-card">
-            <div className="form-kicker">
-              Connection problem
-            </div>
-
-            <h1 className="form-title">
-              Reconnecting...
-            </h1>
-
-            <p className="form-description">
-              {error}
+              {connected
+                ? "Getting your question ready."
+                : "Restoring your quiz session."}
             </p>
           </div>
         </section>
@@ -874,11 +457,11 @@ export default function QuizPage() {
             </div>
 
             <h1 className="form-title">
-              Waiting...
+              {error ? "Reconnecting..." : "Waiting..."}
             </h1>
 
             <p className="form-description">
-              Restoring your quiz.
+              {error || "Restoring your quiz."}
             </p>
           </div>
         </section>
@@ -889,18 +472,6 @@ export default function QuizPage() {
   // ==================================================
   // QUIZ UI
   // ==================================================
-
-  const isLastQuestion =
-    questionNumber >=
-    totalQuestions;
-
-  const nextDisabled =
-    submitting ||
-    movingNext.current ||
-    (
-      selected === null &&
-      timeLeft > 0
-    );
 
   return (
     <main className="page-texture">
@@ -963,8 +534,11 @@ export default function QuizPage() {
                 index,
               ) => {
                 const isSelected =
-                  selected ===
-                  index;
+                  selected === index;
+
+                const isCorrectOption =
+                  result !== null &&
+                  result.correctOption === index;
 
                 return (
                   <button
@@ -974,22 +548,18 @@ export default function QuizPage() {
                         ? "selected"
                         : ""
                     } ${
-                      answerSubmitted &&
-                      isSelected
-                        ? correct
-                          ? "correct"
-                          : "incorrect"
-                        : ""
+                      isCorrectOption
+                        ? "correct"
+                        : result !== null && isSelected
+                          ? "incorrect"
+                          : ""
                     }`}
                     onClick={() =>
-                      selectAnswer(
-                        index,
-                      )
+                      selectAnswer(index)
                     }
                     disabled={
-                      answerSubmitted ||
-                      submitting ||
-                      movingNext.current ||
+                      answered ||
+                      busy ||
                       timeLeft <= 0
                     }
                   >
@@ -1012,7 +582,7 @@ export default function QuizPage() {
               FEEDBACK
           ======================================== */}
 
-          {answerSubmitted && (
+          {result && (
             <div
               style={{
                 marginTop: 20,
@@ -1021,26 +591,26 @@ export default function QuizPage() {
                 border:
                   "1px solid var(--border)",
                 background:
-                  correct
+                  result.correct
                     ? "rgba(180, 255, 60, .14)"
                     : "rgba(255, 107, 95, .10)",
               }}
             >
               <strong>
-                {expired
+                {result.expired
                   ? "Time's up!"
-                  : correct
+                  : result.correct
                     ? "Correct! 🎉"
                     : "Not quite!"}
               </strong>
 
-              {pointsEarned > 0 && (
+              {result.points > 0 && (
                 <span
                   style={{
                     marginLeft: 8,
                   }}
                 >
-                  +{pointsEarned} pts
+                  +{result.points} pts
                 </span>
               )}
             </div>
@@ -1052,53 +622,48 @@ export default function QuizPage() {
 
           <div className="quiz-actions">
             <span className="score-small">
-              {reconnecting.current
+              {!connected
                 ? "Reconnecting..."
-                : expired
-                  ? "Time's up"
-                  : answerSubmitted
-                    ? "Answer locked ✓"
+                : answered
+                  ? "Answer locked ✓"
+                  : timeLeft <= 0
+                    ? "Time's up"
                     : selected !== null
                       ? "Answer selected"
                       : "Choose an answer"}
             </span>
 
-            {!isLastQuestion ? (
+            {!answered ? (
               <button
                 className="btn btn-primary"
-                onClick={
-                  nextQuestion
-                }
+                onClick={lockAnswer}
                 disabled={
-                  nextDisabled
+                  busy ||
+                  selected === null ||
+                  timeLeft <= 0
                 }
               >
-                {submitting
+                {busy
                   ? "Checking..."
-                  : movingNext.current
-                    ? "Loading..."
-                    : "Next question →"}
+                  : "Lock answer"}
               </button>
             ) : (
               <button
-                className="btn btn-dark"
-                onClick={
-                  submitQuiz
+                className={
+                  isLastQuestion
+                    ? "btn btn-dark"
+                    : "btn btn-primary"
                 }
-                disabled={
-                  submitting ||
-                  movingNext.current ||
-                  (
-                    selected === null &&
-                    timeLeft > 0
-                  )
-                }
+                onClick={goNext}
+                disabled={busy}
               >
-                {submitting
-                  ? "Checking..."
-                  : movingNext.current
+                {busy
+                  ? isLastQuestion
                     ? "Finishing..."
-                    : "Submit quiz"}
+                    : "Loading..."
+                  : isLastQuestion
+                    ? "Submit quiz"
+                    : "Next question →"}
               </button>
             )}
           </div>
