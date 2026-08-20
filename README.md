@@ -90,12 +90,12 @@ Use the actual variables required by the client application.
 
 ### Server
 
-Add the environment variables required by the backend, for example:
+Add the environment variables required by the backend:
 
 ```env
 PORT=5000
-DATABASE_URL=your_database_url
-JWT_SECRET=your_jwt_secret
+MONGODB_URI=mongodb://127.0.0.1:27017/jigyasa
+CLIENT_URL=http://localhost:3000
 ```
 
 Do not commit `.env` files to GitHub.

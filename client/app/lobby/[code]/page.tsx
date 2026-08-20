@@ -6,13 +6,9 @@ import Link from "next/link";
 
 import { getSocket } from "@/lib/socket";
 import { getQuiz } from "@/lib/api";
+import { getPlayerId, getPlayerName, setPlayerName } from "@/lib/player";
 
-type Player = {
-  socketId?: string;
-  id?: string;
-  name: string;
-  score?: number;
-};
+import type { PublicPlayer } from "@/lib/events";
 
 export default function LobbyPage() {
   const params = useParams();
@@ -21,9 +17,10 @@ export default function LobbyPage() {
 
   const code = String(params.code).toUpperCase();
   const isHost = searchParams.get("host") === "true";
+  const nameParam = searchParams.get("name");
 
   const [title, setTitle] = useState("Quiz");
-  const [players, setPlayers] = useState<Player[]>([]);
+  const [players, setPlayers] = useState<PublicPlayer[]>([]);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [started, setStarted] = useState(false);
@@ -41,10 +38,7 @@ export default function LobbyPage() {
     const hostId =
       localStorage.getItem("jigyasa_host_id");
 
-    const playerName =
-      searchParams.get("name") ||
-      localStorage.getItem("jigyasa_player_name") ||
-      "";
+    const playerName = nameParam || getPlayerName();
 
     // ==================================================
     // LOAD LOBBY
@@ -93,7 +87,7 @@ export default function LobbyPage() {
         // PLAYER
         // ==============================================
 
-        if (quiz.status === "question") {
+        if (quiz.status === "live") {
           router.replace(`/quiz/${code}`);
           return;
         }
@@ -111,13 +105,11 @@ export default function LobbyPage() {
           return;
         }
 
-        localStorage.setItem(
-          "jigyasa_player_name",
-          playerName
-        );
+        setPlayerName(playerName);
 
         socket.emit("join_quiz", {
           code,
+          playerId: getPlayerId(),
           name: playerName,
         });
 
@@ -142,7 +134,7 @@ export default function LobbyPage() {
     // ==================================================
 
     const handlePlayersUpdated = (
-      nextPlayers: Player[]
+      nextPlayers: PublicPlayer[]
     ) => {
       if (cancelled) return;
 
@@ -153,16 +145,20 @@ export default function LobbyPage() {
     // HOST JOINED
     // ==================================================
 
-    const handleHostJoined = (data: any) => {
+    const handleHostJoined = (data: {
+      quiz: {
+        title: string;
+        status: string;
+        players: PublicPlayer[];
+      };
+    }) => {
       if (cancelled) return;
 
-      setTitle(
-        data?.quiz?.title || "Quiz"
-      );
+      setTitle(data.quiz.title);
 
-      setPlayers(
-        data?.quiz?.players || []
-      );
+      setPlayers(data.quiz.players);
+
+      setStarted(data.quiz.status !== "lobby");
 
       setLoading(false);
     };
@@ -171,12 +167,12 @@ export default function LobbyPage() {
     // PLAYER JOINED
     // ==================================================
 
-    const handleQuizJoined = (data: any) => {
+    const handleQuizJoined = (data: {
+      quiz: { title: string };
+    }) => {
       if (cancelled) return;
 
-      setTitle(
-        data?.quiz?.title || "Quiz"
-      );
+      setTitle(data.quiz.title);
 
       setLoading(false);
     };
@@ -223,14 +219,20 @@ export default function LobbyPage() {
     const handleQuizFinished = () => {
       if (cancelled) return;
 
-      router.replace(`/results/${code}`);
+      router.replace(
+        isHost
+          ? `/results/${code}?host=true`
+          : `/results/${code}`
+      );
     };
 
     // ==================================================
     // ERROR
     // ==================================================
 
-    const handleError = (data: any) => {
+    const handleError = (data: {
+      message: string;
+    }) => {
       if (cancelled) return;
 
       console.error(
@@ -238,10 +240,7 @@ export default function LobbyPage() {
         data
       );
 
-      setError(
-        data?.message ||
-          "Something went wrong."
-      );
+      setError(data.message);
 
       setStarting(false);
       setLoading(false);
@@ -322,7 +321,7 @@ export default function LobbyPage() {
         handleError
       );
     };
-  }, [code, isHost, router, searchParams]);
+  }, [code, isHost, nameParam, router]);
 
   // ==================================================
   // START QUIZ
@@ -573,14 +572,10 @@ export default function LobbyPage() {
             >
 
               {players.map(
-                (player, index) => (
+                (player) => (
                   <div
                     className="player"
-                    key={
-                      player.socketId ||
-                      player.id ||
-                      `${player.name}-${index}`
-                    }
+                    key={player.playerId}
                   >
                     {player.name}
                   </div>
