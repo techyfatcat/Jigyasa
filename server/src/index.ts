@@ -1,84 +1,65 @@
 import express from "express";
 import cors from "cors";
 import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 
 import { connectDB } from "./lib/db.js";
-
 import {
   getQuiz,
   createQuiz,
   updateQuiz,
   addPlayer,
 } from "./store.js";
-
 import { generateQuizCode } from "./utils/generateCode.js";
 
 import type { Question } from "./types.js";
 
-const app = express();
+import { Quiz } from "./models/Quiz.js";
 
+const app = express();
 const httpServer = createServer(app);
 
-const io = new Server(
-  httpServer,
-  {
-    cors: {
-      origin:
-        process.env.CLIENT_URL ||
-        "http://localhost:3000",
-      methods: ["GET", "POST"],
-    },
-  }
-);
+const clientUrl =
+  process.env.CLIENT_URL ||
+  "http://localhost:3000";
+
+const io = new Server(httpServer, {
+  cors: {
+    origin: clientUrl,
+    methods: ["GET", "POST"],
+  },
+});
 
 app.use(
   cors({
-    origin:
-      process.env.CLIENT_URL ||
-      "http://localhost:3000",
+    origin: clientUrl,
   })
 );
 
 app.use(express.json());
 
-// ======================================================
-// SERVER-AUTHORITATIVE QUESTION TIMERS
-// ======================================================
-//
-// The browser only displays the countdown.
-// The server decides when a question ends and
-// automatically moves the entire quiz forward.
-//
-// This is important because a browser can:
-// - refresh
-// - disconnect
-// - sleep
-// - lose internet
-// - have a throttled JavaScript timer
-//
-// The quiz state itself is stored in MongoDB.
-
+/**
+ * One authoritative timer per quiz.
+ *
+ * The client only displays the timer.
+ * The server decides when the question ends.
+ */
 const questionTimers =
   new Map<string, NodeJS.Timeout>();
 
-
-// ======================================================
-// HEALTH
-// ======================================================
+/* =====================================================
+   HEALTH
+===================================================== */
 
 app.get("/", (_req, res) => {
   res.json({
-    message:
-      "Jigyasa server is running",
+    message: "Jigyasa server is running",
   });
 });
 
-
-// ======================================================
-// CREATE QUIZ
-// ======================================================
+/* =====================================================
+   CREATE QUIZ
+===================================================== */
 
 app.post(
   "/api/quizzes",
@@ -91,13 +72,12 @@ app.post(
       }: {
         title: string;
         questions: Question[];
-        hostId?: string;
+        hostId: string;
       } = req.body;
 
       if (!title?.trim()) {
         return res.status(400).json({
-          message:
-            "Quiz title is required",
+          message: "Quiz title is required",
         });
       }
 
@@ -111,74 +91,24 @@ app.post(
         });
       }
 
-      // Validate questions so the timer/quiz
-      // engine always has valid durations.
-      for (const question of questions) {
-        if (!question.text?.trim()) {
-          return res.status(400).json({
-            message:
-              "Every question needs text",
-          });
-        }
-
-        if (
-          !Array.isArray(
-            question.options
-          ) ||
-          question.options.length !== 4
-        ) {
-          return res.status(400).json({
-            message:
-              "Every question must have exactly 4 options",
-          });
-        }
-
-        if (
-          question.correct < 0 ||
-          question.correct > 3
-        ) {
-          return res.status(400).json({
-            message:
-              "Invalid correct answer",
-          });
-        }
-
-        if (
-          !question.duration ||
-          question.duration <= 0
-        ) {
-          return res.status(400).json({
-            message:
-              "Question duration must be greater than 0",
-          });
-        }
-      }
-
-      let code =
-        generateQuizCode();
+      let code = generateQuizCode();
 
       while (await getQuiz(code)) {
-        code =
-          generateQuizCode();
+        code = generateQuizCode();
       }
 
-      const quiz =
-        await createQuiz({
-          code,
-          title: title.trim(),
-          hostId:
-            hostId ||
-            randomUUID(),
-          questions,
-        });
+      const quiz = await createQuiz({
+        code,
+        title: title.trim(),
+        hostId,
+        questions,
+      });
 
       return res.status(201).json({
-        quiz: {
-          id: quiz._id,
-          code: quiz.code,
-          title: quiz.title,
-          status: quiz.status,
-        },
+        id: quiz._id,
+        code: quiz.code,
+        title: quiz.title,
+        status: quiz.status,
       });
     } catch (error) {
       console.error(
@@ -187,47 +117,39 @@ app.post(
       );
 
       return res.status(500).json({
-        message:
-          "Failed to create quiz",
+        message: "Failed to create quiz",
       });
     }
   }
 );
 
-
-// ======================================================
-// GET QUIZ
-// ======================================================
+/* =====================================================
+   GET QUIZ
+===================================================== */
 
 app.get(
   "/api/quizzes/:code",
   async (req, res) => {
     try {
       const quiz =
-        await getQuiz(
-          req.params.code
-        );
+        await getQuiz(req.params.code);
 
       if (!quiz) {
         return res.status(404).json({
-          message:
-            "Quiz not found",
+          message: "Quiz not found",
         });
       }
 
       return res.json({
-        quiz: {
-          id: quiz._id,
-          code: quiz.code,
-          title: quiz.title,
-          status: quiz.status,
-          players:
-            quiz.players,
-          currentQuestion:
-            quiz.currentQuestion,
-          questionStartedAt:
-            quiz.questionStartedAt,
-        },
+        id: quiz._id,
+        code: quiz.code,
+        title: quiz.title,
+        status: quiz.status,
+        players: quiz.players,
+        currentQuestion:
+          quiz.currentQuestion,
+        questionStartedAt:
+          quiz.questionStartedAt,
       });
     } catch (error) {
       console.error(
@@ -236,346 +158,213 @@ app.get(
       );
 
       return res.status(500).json({
-        message:
-          "Failed to load quiz",
+        message: "Failed to load quiz",
       });
     }
   }
 );
 
 
-// ======================================================
-// SOCKET.IO
-// ======================================================
+function escapeRegex(
+  value: string
+) {
+  return value.replace(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&"
+  );
+}
+/* =====================================================
+   SOCKET.IO
+===================================================== */
 
-io.on(
-  "connection",
-  (socket) => {
-    console.log(
-      `Client connected: ${socket.id}`
-    );
+io.on("connection", (socket) => {
+  console.log(
+    `Client connected: ${socket.id}`
+  );
 
+  /* ===================================================
+     HOST JOIN
+  =================================================== */
 
-    // ==================================================
-    // HOST JOIN
-    // ==================================================
+  socket.on(
+    "join_host",
+    async ({
+      code,
+      hostId,
+    }: {
+      code: string;
+      hostId: string;
+    }) => {
+      try {
+        const quiz =
+          await getQuiz(code);
 
-    socket.on(
-      "join_host",
-      async ({
-        code,
-        hostId,
-      }: {
-        code: string;
-        hostId: string;
-      }) => {
-        try {
-          const quiz =
-            await getQuiz(code);
-
-          if (!quiz) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "Quiz not found",
-              }
-            );
-
-            return;
-          }
-
-          if (
-            quiz.hostId !==
-            hostId
-          ) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "You are not the host",
-              }
-            );
-
-            return;
-          }
-
-          socket.data.role =
-            "host";
-
-          socket.data.quizCode =
-            quiz.code;
-
-          socket.data.hostId =
-            hostId;
-
-          socket.join(
-            quiz.code
-          );
-
+        if (!quiz) {
           socket.emit(
-            "host_joined",
+            "error_message",
             {
-              quiz: {
-                code: quiz.code,
-                title: quiz.title,
-                status:
-                  quiz.status,
-                players:
-                  quiz.players,
-                currentQuestion:
-                  quiz.currentQuestion,
-                questionStartedAt:
-                  quiz.questionStartedAt
-                    ? new Date(
-                        quiz.questionStartedAt
-                      ).getTime()
-                    : null,
-              },
+              message: "Quiz not found",
             }
           );
 
-          // Restore the host's screen after
-          // a refresh/reconnection.
-          if (
-            quiz.status ===
-            "question"
-          ) {
-            emitCurrentQuestionToSocket(
-              socket,
-              quiz
-            );
-          }
+          return;
+        }
 
-          if (
-            quiz.status ===
-            "finished"
-          ) {
-            socket.emit(
-              "quiz_finished",
-              getLeaderboard(
-                quiz
-              )
-            );
-          }
-
-          io.to(
-            quiz.code
-          ).emit(
-            "players_updated",
-            quiz.players
+        if (quiz.hostId !== hostId) {
+          socket.emit(
+            "error_message",
+            {
+              message: "You are not the host",
+            }
           );
 
-          emitLeaderboard(
+          return;
+        }
+
+        socket.data.role = "host";
+        socket.data.quizCode =
+          quiz.code;
+        socket.data.hostId = hostId;
+
+        socket.join(quiz.code);
+
+        socket.emit(
+          "host_joined",
+          {
+            quiz: {
+              code: quiz.code,
+              title: quiz.title,
+              status: quiz.status,
+              players: quiz.players,
+              currentQuestion:
+                quiz.currentQuestion,
+              questionStartedAt:
+                quiz.questionStartedAt
+                  ? new Date(
+                      quiz.questionStartedAt
+                    ).getTime()
+                  : null,
+            },
+          }
+        );
+
+        if (
+          quiz.status ===
+          "question"
+        ) {
+          emitCurrentQuestionToSocket(
+            socket,
             quiz
           );
-        } catch (error) {
-          console.error(
-            "Host join error:",
-            error
+        }
+
+        if (
+          quiz.status ===
+          "finished"
+        ) {
+          socket.emit(
+            "quiz_finished",
+            getLeaderboard(quiz)
           );
         }
+
+        emitPlayers(quiz);
+        emitLeaderboard(quiz);
+      } catch (error) {
+        console.error(
+          "Host join error:",
+          error
+        );
       }
-    );
+    }
+  );
 
+  /* ===================================================
+     PLAYER JOIN
+  =================================================== */
 
-    // ==================================================
-    // PLAYER JOIN / RECONNECT
-    // ==================================================
-    //
-    // A socket.id is temporary.
-    // A page refresh creates a new socket.id.
-    //
-    // We therefore restore the player by their
-    // existing quiz name and replace their socketId.
-    //
-    // IMPORTANT:
-    // We DO NOT remove players when they disconnect.
+    /* ===================================================
+     PLAYER JOIN
+  =================================================== */
 
-    socket.on(
-      "join_quiz",
-      async ({
-        code,
-        name,
-      }: {
-        code: string;
-        name: string;
-      }) => {
-        try {
-          const quiz =
-            await getQuiz(code);
+  socket.on(
+    "join_quiz",
+    async ({
+      code,
+      name,
+    }: {
+      code: string;
+      name: string;
+    }) => {
+      try {
+        const quiz =
+          await getQuiz(code);
 
-          if (!quiz) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "Quiz not found",
-              }
-            );
-
-            return;
-          }
-
-          const cleanName =
-            name.trim();
-
-          if (!cleanName) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "Name is required",
-              }
-            );
-
-            return;
-          }
-
-          // ==========================================
-          // RECONNECT EXISTING PLAYER
-          // ==========================================
-
-          const existingPlayer =
-            quiz.players.find(
-              (player: any) =>
-                player.name
-                  .toLowerCase() ===
-                cleanName.toLowerCase()
-            );
-
-          if (existingPlayer) {
-            // The player keeps their score and
-            // answered state. Only the temporary
-            // socket connection changes.
-            existingPlayer.socketId =
-              socket.id;
-
-            await saveQuizDocument(
-              quiz
-            );
-
-            socket.data.role =
-              "player";
-
-            socket.data.quizCode =
-              quiz.code;
-
-            socket.join(
-              quiz.code
-            );
-
-            socket.emit(
-              "quiz_joined",
-              {
-                quiz: {
-                  code: quiz.code,
-                  title: quiz.title,
-                  status:
-                    quiz.status,
-                },
-                reconnected: true,
-              }
-            );
-
-            // Restore the exact current question
-            // and calculate remaining time from the
-            // server's questionStartedAt.
-            if (
-              quiz.status ===
-              "question"
-            ) {
-              emitCurrentQuestionToSocket(
-                socket,
-                quiz
-              );
+        if (!quiz) {
+          socket.emit(
+            "error_message",
+            {
+              message:
+                "Quiz not found",
             }
+          );
 
-            if (
-              quiz.status ===
-              "finished"
-            ) {
-              socket.emit(
-                "quiz_finished",
-                getLeaderboard(
-                  quiz
-                )
-              );
+          return;
+        }
+
+        const cleanName =
+          name?.trim();
+
+        if (!cleanName) {
+          socket.emit(
+            "error_message",
+            {
+              message:
+                "Name is required",
             }
+          );
 
-            io.to(
-              quiz.code
-            ).emit(
-              "players_updated",
-              quiz.players
-            );
+          return;
+        }
 
-            emitLeaderboard(
-              quiz
-            );
+        const normalizedName =
+          cleanName.toLowerCase();
 
-            return;
-          }
+        /*
+         * A player is considered the same
+         * player if either:
+         *
+         * 1. Their socket is already registered
+         * 2. Their name already exists
+         *
+         * This makes join_quiz idempotent.
+         */
 
-          // ==========================================
-          // NEW PLAYER
-          // ==========================================
+        const existingPlayer =
+          quiz.players.find(
+            (player) =>
+              player.socketId ===
+                socket.id ||
+              player.name
+                .trim()
+                .toLowerCase() ===
+                normalizedName
+          );
 
-          // New players can only enter a quiz
-          // before it starts.
-          if (
-            quiz.status !==
-            "lobby"
-          ) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "Quiz has already started",
-              }
-            );
+        if (existingPlayer) {
+          /*
+           * Reconnect/update the existing
+           * player instead of pushing another
+           * player into the array.
+           */
+          existingPlayer.socketId =
+            socket.id;
 
-            return;
-          }
-
-          const duplicateName =
-            quiz.players.some(
-              (player: any) =>
-                player.name
-                  .toLowerCase() ===
-                cleanName.toLowerCase()
-            );
-
-          if (duplicateName) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "That name is already taken",
-              }
-            );
-
-            return;
-          }
-
-          const updatedQuiz =
-            await addPlayer(
-              quiz.code,
-              socket.id,
-              cleanName
-            );
-
-          if (!updatedQuiz) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "Unable to join quiz",
-              }
-            );
-
-            return;
-          }
+          /*
+           * Keep the original score,
+           * answered state and joinedAt.
+           */
+          await quiz.save();
 
           socket.data.role =
             "player";
@@ -596,165 +385,21 @@ io.on(
                 status:
                   quiz.status,
               },
-              reconnected: false,
             }
           );
 
-          io.to(
-            quiz.code
-          ).emit(
-            "players_updated",
-            updatedQuiz.players
-          );
-
-          emitLeaderboard(
-            updatedQuiz
-          );
-        } catch (error) {
-          console.error(
-            "Join quiz error:",
-            error
-          );
-
-          socket.emit(
-            "error_message",
-            {
-              message:
-                "Unable to join quiz",
-            }
-          );
-        }
-      }
-    );
-
-
-    // ==================================================
-    // START QUIZ
-    // ==================================================
-
-    socket.on(
-      "start_quiz",
-      async ({
-        code,
-      }: {
-        code: string;
-      }) => {
-        try {
-          const quiz =
-            await getQuiz(code);
-
-          if (!quiz)
-            return;
+          emitPlayers(quiz);
+          emitLeaderboard(quiz);
 
           if (
-            socket.data.role !==
-              "host" ||
-            socket.data.quizCode !==
-              quiz.code
+            quiz.status ===
+            "question"
           ) {
-            return;
-          }
-
-          if (
-            quiz.status !==
-            "lobby"
-          ) {
-            return;
-          }
-
-          if (
-            quiz.players.length ===
-            0
-          ) {
-            socket.emit(
-              "error_message",
-              {
-                message:
-                  "At least one player is required",
-              }
+            emitCurrentQuestionToSocket(
+              socket,
+              quiz
             );
-
-            return;
           }
-
-          const startedAt =
-            new Date();
-
-          const updatedQuiz =
-            await updateQuiz(
-              quiz.code,
-              {
-                status:
-                  "question",
-                currentQuestion:
-                  0,
-                questionStartedAt:
-                  startedAt,
-
-                // Everyone starts Q1 unanswered.
-                "players.$[].answered":
-                  false,
-              }
-            );
-
-          if (!updatedQuiz)
-            return;
-
-          // Tell the host that the quiz has started.
-          socket.emit(
-            "quiz_started"
-          );
-
-          // Send the same question to everyone.
-          emitCurrentQuestion(
-            updatedQuiz
-          );
-
-          emitLeaderboard(
-            updatedQuiz
-          );
-
-          // Server owns the countdown.
-          scheduleNextQuestion(
-            updatedQuiz.code
-          );
-        } catch (error) {
-          console.error(
-            "Start quiz error:",
-            error
-          );
-        }
-      }
-    );
-
-
-    // ==================================================
-    // GET CURRENT QUESTION
-    // ==================================================
-    //
-    // Useful when the client reconnects and explicitly
-    // asks for the current state.
-
-    socket.on(
-      "get_current_question",
-      async ({
-        code,
-      }: {
-        code: string;
-      }) => {
-        try {
-          if (
-            socket.data.role !==
-            "player"
-          ) {
-            return;
-          }
-
-          const quiz =
-            await getQuiz(code);
-
-          if (!quiz)
-            return;
 
           if (
             quiz.status ===
@@ -762,243 +407,155 @@ io.on(
           ) {
             socket.emit(
               "quiz_finished",
-              getLeaderboard(
-                quiz
-              )
+              getLeaderboard(quiz)
             );
-
-            return;
           }
 
-          if (
-            quiz.status !==
-            "question"
-          ) {
-            return;
-          }
-
-          emitCurrentQuestionToSocket(
-            socket,
-            quiz
-          );
-        } catch (error) {
-          console.error(
-            "Current question error:",
-            error
-          );
+          return;
         }
-      }
-    );
 
-
-    // ==================================================
-    // SUBMIT ANSWER
-    // ==================================================
-
-    socket.on(
-      "submit_answer",
-      async ({
-        code,
-        answer,
-      }: {
-        code: string;
-        answer: number;
-      }) => {
-        try {
-          const quiz =
-            await getQuiz(code);
-
-          if (!quiz)
-            return;
-
-          if (
-            quiz.status !==
-            "question"
-          ) {
-            return;
-          }
-
-          if (
-            socket.data.role !==
-            "player"
-          ) {
-            return;
-          }
-
-          const player =
-            quiz.players.find(
-              (item: any) =>
-                item.socketId ===
-                socket.id
-            );
-
-          if (!player)
-            return;
-
-          if (
-            player.answered
-          ) {
-            return;
-          }
-
-          const question =
-            quiz.questions[
-              quiz.currentQuestion
-            ];
-
-          if (!question)
-            return;
-
-          const startedAt =
-            quiz.questionStartedAt
-              ? new Date(
-                  quiz.questionStartedAt
-                ).getTime()
-              : Date.now();
-
-          const elapsedSeconds =
-            (Date.now() -
-              startedAt) /
-            1000;
-
-          // ==========================================
-          // TIMER EXPIRED
-          // ==========================================
-
-          if (
-            elapsedSeconds >=
-            question.duration
-          ) {
-            player.answered =
-              true;
-
-            await saveQuizDocument(
-              quiz
-            );
-
-            socket.emit(
-              "answer_result",
-              {
-                correct: false,
-                points: 0,
-                expired: true,
-              }
-            );
-
-            emitLeaderboard(
-              quiz
-            );
-
-            return;
-          }
-
-          // ==========================================
-          // CALCULATE SCORE
-          // ==========================================
-
-          const correct =
-            answer ===
-            question.correct;
-
-          let points = 0;
-
-          if (correct) {
-            const speedRatio =
-              Math.max(
-                0,
-                1 -
-                  elapsedSeconds /
-                    question.duration
-              );
-
-            points =
-              500 +
-              Math.round(
-                speedRatio *
-                  500
-              );
-          }
-
-          player.score =
-            Number(
-              player.score || 0
-            ) + points;
-
-          player.answered =
-            true;
-
-          // ==========================================
-          // SAVE SCORE TO MONGODB
-          // ==========================================
-
-          await saveQuizDocument(
-            quiz
-          );
-
-          // ==========================================
-          // SEND RESULT
-          // ==========================================
-
+        /*
+         * New players cannot join after
+         * the quiz has started.
+         */
+        if (
+          quiz.status !==
+          "lobby"
+        ) {
           socket.emit(
-            "answer_result",
+            "error_message",
             {
-              correct,
-              points,
-              totalScore:
-                Number(
-                  player.score || 0
-                ),
-              elapsedSeconds,
+              message:
+                "Quiz has already started",
             }
           );
 
-          // ==========================================
-          // LIVE LEADERBOARD
-          // ==========================================
-
-          const latestQuiz =
-            await getQuiz(code);
-
-          if (latestQuiz) {
-            emitLeaderboard(
-              latestQuiz
-            );
-          }
-        } catch (error) {
-          console.error(
-            "Submit answer error:",
-            error
-          );
+          return;
         }
+
+        /*
+         * Atomically add the player only
+         * if the name doesn't already exist.
+         *
+         * This prevents:
+         *
+         * Request A → sees no player
+         * Request B → sees no player
+         * A → inserts
+         * B → inserts
+         *
+         * from creating duplicates.
+         */
+        const updatedQuiz =
+          await Quiz.findOneAndUpdate(
+            {
+              code:
+                quiz.code,
+
+              status:
+                "lobby",
+
+              players: {
+                $not: {
+                  $elemMatch: {
+                    name: {
+                      $regex:
+                        `^${escapeRegex(
+                          cleanName
+                        )}$`,
+                      $options:
+                        "i",
+                    },
+                  },
+                },
+              },
+            },
+            {
+              $push: {
+                players: {
+                  socketId:
+                    socket.id,
+                  name:
+                    cleanName,
+                  score: 0,
+                  answered:
+                    false,
+                  joinedAt:
+                    new Date(),
+                },
+              },
+            },
+            {
+              new: true,
+            }
+          );
+
+        if (!updatedQuiz) {
+          socket.emit(
+            "error_message",
+            {
+              message:
+                "That name is already taken",
+            }
+          );
+
+          return;
+        }
+
+        socket.data.role =
+          "player";
+
+        socket.data.quizCode =
+          updatedQuiz.code;
+
+        socket.join(
+          updatedQuiz.code
+        );
+
+        socket.emit(
+          "quiz_joined",
+          {
+            quiz: {
+              code:
+                updatedQuiz.code,
+              title:
+                updatedQuiz.title,
+              status:
+                updatedQuiz.status,
+            },
+          }
+        );
+
+        emitPlayers(
+          updatedQuiz
+        );
+
+        emitLeaderboard(
+          updatedQuiz
+        );
+      } catch (error) {
+        console.error(
+          "Join quiz error:",
+          error
+        );
+
+        socket.emit(
+          "error_message",
+          {
+            message:
+              "Unable to join quiz",
+          }
+        );
       }
-    );
+    }
+  );
 
-
-    // ==================================================
-    // NEXT QUESTION
-    // ==================================================
-    //
-    // The server timer is now authoritative.
-    //
-    // This event is kept only as a safe manual fallback
-    // for older clients that may still emit next_question.
-    //
-    // Only the HOST can manually advance it.
-    // The normal flow does NOT need this event.
-
-    // ==================================================
-// NEXT QUESTION
-// ==================================================
-//
-// Players can manually move to the next question
-// after answering.
-//
-// The server timer also calls advanceQuestion()
-// automatically when time expires.
-//
+  /* ===================================================
+   START QUIZ
+=================================================== */
 
 socket.on(
-  "next_question",
+  "start_quiz",
   async ({
     code,
   }: {
@@ -1009,149 +566,590 @@ socket.on(
         await getQuiz(code);
 
       if (!quiz) {
-        return;
-      }
-
-      // Must belong to this quiz.
-      if (
-        socket.data.quizCode !==
-        quiz.code
-      ) {
-        return;
-      }
-
-      // Only players can use Next.
-      // Host uses only End Quiz.
-      if (
-        socket.data.role !==
-        "player"
-      ) {
-        return;
-      }
-
-      if (
-        quiz.status !==
-        "question"
-      ) {
-        return;
-      }
-
-      // Make sure this player actually
-      // exists in the current quiz.
-      const player =
-        quiz.players.find(
-          (item: any) =>
-            item.socketId ===
-            socket.id
+        socket.emit(
+          "error_message",
+          {
+            message:
+              "Quiz not found",
+          }
         );
 
-      if (!player) {
         return;
       }
 
-      // Player must have answered before
-      // manually moving forward.
-      //
-      // If the timer expired, the server's
-      // automatic timer handles advancement.
-      if (!player.answered) {
+      /*
+       * Only the host can start
+       * the quiz.
+       */
+      if (
+        socket.data.role !==
+          "host" ||
+        socket.data.quizCode !==
+          quiz.code
+      ) {
+        socket.emit(
+          "error_message",
+          {
+            message:
+              "Only the host can start the quiz",
+          }
+        );
+
         return;
       }
 
-      await advanceQuestion(
-        code
+      /*
+       * Quiz can only be started
+       * from the lobby.
+       */
+      if (
+        quiz.status !==
+        "lobby"
+      ) {
+        socket.emit(
+          "error_message",
+          {
+            message:
+              "Quiz has already started",
+          }
+        );
+
+        return;
+      }
+
+      /*
+       * Don't start an empty quiz.
+       */
+      if (
+        !quiz.questions ||
+        quiz.questions.length === 0
+      ) {
+        socket.emit(
+          "error_message",
+          {
+            message:
+              "Quiz has no questions",
+          }
+        );
+
+        return;
+      }
+
+      /*
+       * Start from question 1.
+       */
+      quiz.status =
+        "question";
+
+      quiz.currentQuestion =
+        0;
+
+      quiz.questionStartedAt =
+        new Date();
+
+      /*
+       * Reset player answer state.
+       */
+      for (const player of quiz.players) {
+        player.answered =
+          false;
+      }
+
+      await quiz.save();
+
+      /*
+       * Tell everyone that the
+       * first question has started.
+       */
+      emitCurrentQuestion(
+        quiz
+      );
+
+      /*
+       * Send the current leaderboard.
+       */
+      emitLeaderboard(
+        quiz
+      );
+
+      /*
+       * Start the authoritative
+       * server-side timer.
+       */
+      scheduleQuestionTimer(
+        quiz.code
+      );
+
+      console.log(
+        `Quiz ${quiz.code} started by host`
       );
     } catch (error) {
       console.error(
-        "Next question error:",
+        "Start quiz error:",
         error
+      );
+
+      socket.emit(
+        "error_message",
+        {
+          message:
+            "Failed to start quiz",
+        }
       );
     }
   }
 );
 
+  /* ===================================================
+     GET CURRENT QUESTION
+  =================================================== */
 
-    // ==================================================
-    // END QUIZ — HOST ONLY
-    // ==================================================
+  socket.on(
+    "get_current_question",
+    async ({
+      code,
+    }: {
+      code: string;
+    }) => {
+      try {
+        const quiz =
+          await getQuiz(code);
 
-    socket.on(
-      "end_quiz",
-      async ({
-        code,
-      }: {
-        code: string;
-      }) => {
-        try {
-          const quiz =
-            await getQuiz(code);
+        if (!quiz) {
+          return;
+        }
 
-          if (!quiz)
-            return;
+        if (
+          quiz.status ===
+          "finished"
+        ) {
+          socket.emit(
+            "quiz_finished",
+            getLeaderboard(quiz)
+          );
 
-          if (
-            socket.data.role !==
-              "host" ||
-            socket.data.quizCode !==
-              quiz.code
-          ) {
+          return;
+        }
+
+        if (
+          quiz.status !==
+          "question"
+        ) {
+          return;
+        }
+
+        emitCurrentQuestionToSocket(
+          socket,
+          quiz
+        );
+      } catch (error) {
+        console.error(
+          "Get current question error:",
+          error
+        );
+      }
+    }
+  );
+
+  /* ===================================================
+     SUBMIT ANSWER
+  =================================================== */
+
+    /* ===================================================
+     SUBMIT ANSWER
+  =================================================== */
+
+  socket.on(
+    "submit_answer",
+    async ({
+      code,
+      answer,
+    }: {
+      code: string;
+      answer: number;
+    }) => {
+      try {
+        const quiz =
+          await getQuiz(code);
+
+        if (!quiz) {
+          socket.emit(
+            "error_message",
+            {
+              message: "Quiz not found",
+            }
+          );
+
+          return;
+        }
+
+        if (
+          quiz.status !==
+          "question"
+        ) {
+          return;
+        }
+
+        if (
+          socket.data.role !==
+          "player"
+        ) {
+          return;
+        }
+
+        /*
+         * Find the player belonging to
+         * THIS socket only.
+         */
+        const player =
+          quiz.players.find(
+            (item) =>
+              item.socketId ===
+              socket.id
+          );
+
+        if (!player) {
+          socket.emit(
+            "error_message",
+            {
+              message:
+                "Player session not found",
+            }
+          );
+
+          return;
+        }
+
+        /*
+         * Prevent answering the same
+         * question twice.
+         */
+        if (player.answered) {
+          return;
+        }
+
+        const question =
+          quiz.questions[
+            quiz.currentQuestion
+          ];
+
+        if (!question) {
+          return;
+        }
+
+        const startedAt =
+          quiz.questionStartedAt
+            ? new Date(
+                quiz.questionStartedAt
+              ).getTime()
+            : Date.now();
+
+        const elapsedSeconds =
+          Math.max(
+            0,
+            (Date.now() -
+              startedAt) /
+              1000
+          );
+
+        /*
+         * If the answer arrived after
+         * the timer expired, mark this
+         * player as answered with zero
+         * points.
+         */
+        if (
+          elapsedSeconds >=
+          question.duration
+        ) {
+          const updatedQuiz =
+            await Quiz.findOneAndUpdate(
+              {
+                code:
+                  quiz.code,
+                "players.socketId":
+                  socket.id,
+                "players.answered":
+                  false,
+              },
+              {
+                $set: {
+                  "players.$.answered":
+                    true,
+                },
+              },
+              {
+                new: true,
+              }
+            );
+
+          if (!updatedQuiz) {
             return;
           }
 
-          await finishQuiz(
-            quiz.code
+          const updatedPlayer =
+            updatedQuiz.players.find(
+              (item) =>
+                item.socketId ===
+                socket.id
+            );
+
+          socket.emit(
+            "answer_result",
+            {
+              correct: false,
+              points: 0,
+              totalScore:
+                Number(
+                  updatedPlayer?.score ||
+                    0
+                ),
+              expired: true,
+            }
           );
-        } catch (error) {
-          console.error(
-            "End quiz error:",
-            error
+
+          emitLeaderboard(
+            updatedQuiz
           );
+
+          return;
         }
-      }
-    );
 
+        const correct =
+          answer ===
+          question.correct;
 
-    // ==================================================
-    // DISCONNECT
-    // ==================================================
-    //
-    // IMPORTANT:
-    // NEVER remove the player here.
-    //
-    // Refreshing a page creates a new socket.
-    // A temporary internet disconnect also creates
-    // a new socket after reconnection.
-    //
-    // The player remains in MongoDB and can reconnect
-    // using the same quiz name.
+        let points = 0;
 
-    socket.on(
-      "disconnect",
-      () => {
-        console.log(
-          `Client disconnected: ${socket.id}`
+        if (correct) {
+          /*
+           * Faster correct answers
+           * receive more points.
+           */
+          const speedRatio =
+            Math.max(
+              0,
+              1 -
+                elapsedSeconds /
+                  question.duration
+            );
+
+          points =
+            500 +
+            Math.round(
+              speedRatio * 500
+            );
+        }
+
+        /*
+         * IMPORTANT:
+         *
+         * Update ONLY this player's
+         * score atomically.
+         *
+         * We do NOT save the entire
+         * quiz document here.
+         */
+        const updatedQuiz =
+          await Quiz.findOneAndUpdate(
+            {
+              code:
+                quiz.code,
+
+              "players.socketId":
+                socket.id,
+
+              "players.answered":
+                false,
+            },
+            {
+              $inc: {
+                "players.$.score":
+                  points,
+              },
+
+              $set: {
+                "players.$.answered":
+                  true,
+              },
+            },
+            {
+              new: true,
+            }
+          );
+
+        if (!updatedQuiz) {
+          /*
+           * Another request may have
+           * already submitted this
+           * player's answer.
+           */
+          return;
+        }
+
+        /*
+         * Find the updated player so
+         * we can return THEIR score,
+         * not anybody else's.
+         */
+        const updatedPlayer =
+          updatedQuiz.players.find(
+            (item) =>
+              item.socketId ===
+              socket.id
+          );
+
+        const totalScore =
+          Number(
+            updatedPlayer?.score ||
+              0
+          );
+
+        /*
+         * Send the answer result ONLY
+         * to the player who answered.
+         */
+        socket.emit(
+          "answer_result",
+          {
+            correct,
+            points,
+            totalScore,
+            elapsedSeconds,
+            expired: false,
+          }
         );
 
-        // Do not remove the host.
-        // Do not remove the player.
-        //
-        // Their DB record remains intact.
-        // The next join_quiz/join_host call restores
-        // the new socket connection.
+        /*
+         * Everyone can receive the
+         * leaderboard, but each player
+         * retains their own score.
+         */
+        emitLeaderboard(
+          updatedQuiz
+        );
+      } catch (error) {
+        console.error(
+          "Submit answer error:",
+          error
+        );
       }
-    );
-  }
-);
+    }
+  );
+  /* ===================================================
+     NEXT QUESTION
+  =================================================== */
 
+  /*
+   * This event is intentionally NOT
+   * used by players.
+   *
+   * The server timer advances everyone.
+   *
+   * We keep the event for backwards
+   * compatibility, but only the host
+   * can manually advance if the existing
+   * host UI still emits it.
+   */
 
-// ======================================================
-// HELPERS
-// ======================================================
+  socket.on(
+    "next_question",
+    async ({
+      code,
+    }: {
+      code: string;
+    }) => {
+      try {
+        if (
+          socket.data.role !==
+          "host"
+        ) {
+          return;
+        }
 
+        if (
+          socket.data.quizCode !==
+          code.toUpperCase()
+        ) {
+          return;
+        }
 
-// ------------------------------------------------------
-// SEND CURRENT QUESTION TO EVERYONE
-// ------------------------------------------------------
+        await advanceQuestion(
+          code
+        );
+      } catch (error) {
+        console.error(
+          "Next question error:",
+          error
+        );
+      }
+    }
+  );
+
+  /* ===================================================
+     END QUIZ
+  =================================================== */
+
+  socket.on(
+    "end_quiz",
+    async ({
+      code,
+    }: {
+      code: string;
+    }) => {
+      try {
+        const quiz =
+          await getQuiz(code);
+
+        if (!quiz) {
+          return;
+        }
+
+        if (
+          socket.data.role !==
+            "host" ||
+          socket.data.quizCode !==
+            quiz.code
+        ) {
+          return;
+        }
+
+        await finishQuiz(
+          quiz.code
+        );
+      } catch (error) {
+        console.error(
+          "End quiz error:",
+          error
+        );
+      }
+    }
+  );
+
+  /* ===================================================
+     DISCONNECT
+  =================================================== */
+
+  socket.on(
+    "disconnect",
+    () => {
+      console.log(
+        `Client disconnected: ${socket.id}`
+      );
+
+      /*
+       * Do NOT remove the player.
+       *
+       * Their score and quiz state
+       * remain in MongoDB.
+       */
+    }
+  );
+});
+
+/* =====================================================
+   QUESTION BROADCAST
+===================================================== */
 
 function emitCurrentQuestion(
   quiz: any
@@ -1161,8 +1159,9 @@ function emitCurrentQuestion(
       quiz.currentQuestion
     ];
 
-  if (!question)
+  if (!question) {
     return;
+  }
 
   const startedAt =
     quiz.questionStartedAt
@@ -1171,9 +1170,7 @@ function emitCurrentQuestion(
         ).getTime()
       : Date.now();
 
-  io.to(
-    quiz.code
-  ).emit(
+  io.to(quiz.code).emit(
     "question_started",
     {
       question: {
@@ -1181,29 +1178,31 @@ function emitCurrentQuestion(
         text: question.text,
         options:
           question.options,
+
+        /*
+         * Do NOT send correct
+         * answer to players.
+         */
         duration:
           question.duration,
       },
 
       questionNumber:
-        quiz.currentQuestion +
-        1,
+        quiz.currentQuestion + 1,
 
       totalQuestions:
         quiz.questions.length,
 
       startedAt,
 
-      // Useful for a reconnecting/newer client.
       answered: false,
     }
   );
 }
 
-
-// ------------------------------------------------------
-// SEND CURRENT QUESTION TO ONE SOCKET
-// ------------------------------------------------------
+/* =====================================================
+   QUESTION TO ONE SOCKET
+===================================================== */
 
 function emitCurrentQuestionToSocket(
   socket: any,
@@ -1214,8 +1213,9 @@ function emitCurrentQuestionToSocket(
       quiz.currentQuestion
     ];
 
-  if (!question)
+  if (!question) {
     return;
+  }
 
   const startedAt =
     quiz.questionStartedAt
@@ -1224,12 +1224,13 @@ function emitCurrentQuestionToSocket(
         ).getTime()
       : Date.now();
 
+
   const player =
-    quiz.players.find(
-      (item: any) =>
-        item.socketId ===
-        socket.id
-    );
+  quiz.players.find(
+    (item: any) =>
+      item.socketId ===
+      socket.id
+  );
 
   socket.emit(
     "question_started",
@@ -1244,8 +1245,7 @@ function emitCurrentQuestionToSocket(
       },
 
       questionNumber:
-        quiz.currentQuestion +
-        1,
+        quiz.currentQuestion + 1,
 
       totalQuestions:
         quiz.questions.length,
@@ -1259,25 +1259,29 @@ function emitCurrentQuestionToSocket(
   );
 }
 
+/* =====================================================
+   SERVER QUESTION TIMER
+===================================================== */
 
-// ------------------------------------------------------
-// SERVER-AUTHORITATIVE TIMER
-// ------------------------------------------------------
-
-function scheduleNextQuestion(
+function scheduleQuestionTimer(
   code: string
 ) {
-  const oldTimer =
+  /*
+   * Clear any existing timer.
+   */
+  const existingTimer =
     questionTimers.get(code);
 
-  if (oldTimer) {
-    clearTimeout(oldTimer);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    questionTimers.delete(code);
   }
 
   getQuiz(code).then(
     (quiz) => {
-      if (!quiz)
+      if (!quiz) {
         return;
+      }
 
       if (
         quiz.status !==
@@ -1291,8 +1295,9 @@ function scheduleNextQuestion(
           quiz.currentQuestion
         ];
 
-      if (!question)
+      if (!question) {
         return;
+      }
 
       const startedAt =
         quiz.questionStartedAt
@@ -1318,12 +1323,11 @@ function scheduleNextQuestion(
           async () => {
             try {
               const latestQuiz =
-                await getQuiz(
-                  code
-                );
+                await getQuiz(code);
 
-              if (!latestQuiz)
+              if (!latestQuiz) {
                 return;
+              }
 
               if (
                 latestQuiz.status !==
@@ -1332,8 +1336,10 @@ function scheduleNextQuestion(
                 return;
               }
 
-              // If the question changed while this
-              // timer was pending, this timer is stale.
+              /*
+               * Prevent an old timer from
+               * advancing a newer question.
+               */
               const latestStartedAt =
                 latestQuiz
                   .questionStartedAt
@@ -1355,7 +1361,7 @@ function scheduleNextQuestion(
               );
             } catch (error) {
               console.error(
-                "Automatic question advance error:",
+                "Question timer error:",
                 error
               );
             }
@@ -1371,10 +1377,9 @@ function scheduleNextQuestion(
   );
 }
 
-
-// ------------------------------------------------------
-// ADVANCE QUIZ TO NEXT QUESTION
-// ------------------------------------------------------
+/* =====================================================
+   ADVANCE QUESTION
+===================================================== */
 
 async function advanceQuestion(
   code: string
@@ -1382,8 +1387,9 @@ async function advanceQuestion(
   const quiz =
     await getQuiz(code);
 
-  if (!quiz)
+  if (!quiz) {
     return;
+  }
 
   if (
     quiz.status !==
@@ -1392,24 +1398,39 @@ async function advanceQuestion(
     return;
   }
 
-  // Clear the timer that triggered this
-  // transition before scheduling the next one.
-  const oldTimer =
+  /*
+   * Clear the old timer.
+   */
+  const existingTimer =
     questionTimers.get(code);
 
-  if (oldTimer) {
-    clearTimeout(oldTimer);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
     questionTimers.delete(code);
   }
 
-  // ----------------------------------------------------
-  // LAST QUESTION
-  // ----------------------------------------------------
+  /*
+   * Finalize unanswered players.
+   *
+   * They receive zero points.
+   * Their existing score stays unchanged.
+   */
+  for (const player of quiz.players) {
+    if (!player.answered) {
+      player.answered = true;
+    }
+  }
 
-  if (
+  /*
+   * Are we on the final question?
+   */
+  const isLastQuestion =
     quiz.currentQuestion >=
-    quiz.questions.length - 1
-  ) {
+    quiz.questions.length - 1;
+
+  if (isLastQuestion) {
+    await quiz.save();
+
     await finishQuiz(
       quiz.code
     );
@@ -1417,164 +1438,137 @@ async function advanceQuestion(
     return;
   }
 
-  // ----------------------------------------------------
-  // NEXT QUESTION
-  // ----------------------------------------------------
+  /*
+   * Move EVERYONE to the next question.
+   */
+  quiz.currentQuestion += 1;
 
-  const nextIndex =
-    quiz.currentQuestion +
-    1;
-
-  const startedAt =
+  quiz.questionStartedAt =
     new Date();
 
-  const updatedQuiz =
-    await updateQuiz(
-      quiz.code,
-      {
-        currentQuestion:
-          nextIndex,
+  /*
+   * Reset each player's answer
+   * state for the new question.
+   */
+  for (const player of quiz.players) {
+    player.answered = false;
+  }
 
-        questionStartedAt:
-          startedAt,
+  await quiz.save();
 
-        "players.$[].answered":
-          false,
-      }
-    );
-
-  if (!updatedQuiz)
-    return;
-
-  // Everyone connected receives the same question.
-  // Reconnecting users will receive this same question
-  // when they call join_quiz again.
+  /*
+   * Broadcast the new question
+   * to everyone simultaneously.
+   */
   emitCurrentQuestion(
-    updatedQuiz
+    quiz
   );
 
-  emitLeaderboard(
-    updatedQuiz
-  );
+  emitLeaderboard(quiz);
 
-  // Start the server timer for this question.
-  scheduleNextQuestion(
-    updatedQuiz.code
+  /*
+   * Start the next authoritative timer.
+   */
+  scheduleQuestionTimer(
+    quiz.code
   );
 }
 
-
-// ------------------------------------------------------
-// FINISH QUIZ
-// ------------------------------------------------------
+/* =====================================================
+   FINISH QUIZ
+===================================================== */
 
 async function finishQuiz(
   code: string
 ) {
-  const timer =
+  const existingTimer =
     questionTimers.get(code);
 
-  if (timer) {
-    clearTimeout(timer);
-
+  if (existingTimer) {
+    clearTimeout(existingTimer);
     questionTimers.delete(code);
   }
 
-  const finishedQuiz =
-    await updateQuiz(
-      code,
-      {
-        status:
-          "finished",
-      }
-    );
+  const quiz =
+    await getQuiz(code);
 
-  if (!finishedQuiz)
+  if (!quiz) {
     return;
+  }
+
+  if (
+    quiz.status ===
+    "finished"
+  ) {
+    return;
+  }
+
+  quiz.status =
+    "finished";
+
+  /*
+   * Make sure all unanswered
+   * players are finalized.
+   */
+  for (const player of quiz.players) {
+    if (!player.answered) {
+      player.answered = true;
+    }
+  }
+
+  await quiz.save();
 
   const leaderboard =
-    getLeaderboard(
-      finishedQuiz
-    );
+    getLeaderboard(quiz);
 
-  io.to(
-    finishedQuiz.code
-  ).emit(
+  /*
+   * This is the ONLY event that
+   * should take players to the
+   * final results.
+   */
+  io.to(quiz.code).emit(
     "quiz_finished",
     leaderboard
   );
+
+  emitLeaderboard(quiz);
 }
 
-
-// ------------------------------------------------------
-// LEADERBOARD
-// ------------------------------------------------------
+/* =====================================================
+   LEADERBOARD
+===================================================== */
 
 function getLeaderboard(
   quiz: any
 ) {
-  return [
-    ...quiz.players,
-  ].sort(
-    (a: any, b: any) =>
+  return [...quiz.players].sort(
+    (a, b) =>
       Number(b.score || 0) -
       Number(a.score || 0)
   );
 }
 
-
 function emitLeaderboard(
   quiz: any
 ) {
-  io.to(
-    quiz.code
-  ).emit(
+  io.to(quiz.code).emit(
     "leaderboard_updated",
-    getLeaderboard(
-      quiz
-    )
+    getLeaderboard(quiz)
   );
 }
 
-
-// ------------------------------------------------------
-// SAVE MONGOOSE QUIZ DOCUMENT
-// ------------------------------------------------------
-
-/*
- * getQuiz() in the Mongo version returns
- * the quiz document, so save() persists
- * player score/answered/socketId changes.
- *
- * The fallback keeps this compatible if
- * getQuiz() returns a plain object.
- */
-
-async function saveQuizDocument(
+function emitPlayers(
   quiz: any
 ) {
-  if (
-    typeof quiz.save ===
-    "function"
-  ) {
-    await quiz.save();
-
-    return;
-  }
-
-  await updateQuiz(
-    quiz.code,
-    {
-      players:
-        quiz.players,
-    }
+  io.to(quiz.code).emit(
+    "players_updated",
+    quiz.players
   );
 }
 
-
-// ======================================================
-// SERVER
-// ======================================================
+/* =====================================================
+   START SERVER
+===================================================== */
 
 const PORT =
   Number(
@@ -1589,7 +1583,7 @@ async function startServer() {
       PORT,
       () => {
         console.log(
-          `Jigyasa server running on http://localhost:${PORT}`
+          `Jigyasa server running on port ${PORT}`
         );
       }
     );

@@ -1,24 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-
-import {
-  ArrowLeft,
-  Crown,
-  RotateCcw,
-  Trophy,
-  Users,
-  Target,
-  Medal,
-} from "lucide-react";
-
+import { useEffect, useState } from "react";
+import { ArrowLeft, Medal, RotateCcw, Trophy } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
-import {
-  useParams,
-  useSearchParams,
-} from "next/navigation";
-
+import { useParams } from "next/navigation";
 import { getQuiz } from "@/lib/api";
 
 type Player = {
@@ -28,15 +14,16 @@ type Player = {
   score: number;
 };
 
+type QuizResult = {
+  title: string;
+  players?: Player[];
+};
+
 export default function ResultsPage() {
   const params = useParams();
-  const searchParams = useSearchParams();
 
   const code =
     String(params.code).toUpperCase();
-
-  const isHost =
-    searchParams.get("host") === "true";
 
   const [players, setPlayers] =
     useState<Player[]>([]);
@@ -44,39 +31,33 @@ export default function ResultsPage() {
   const [title, setTitle] =
     useState("Quiz Results");
 
-  const [playerName, setPlayerName] =
-    useState("");
-
   const [loading, setLoading] =
     useState(true);
 
   useEffect(() => {
-    if (!isHost) {
-      setPlayerName(
-        localStorage.getItem(
-          "jigyasa_player_name"
-        ) ?? ""
-      );
-    }
-  }, [isHost]);
+    let cancelled = false;
 
-  useEffect(() => {
     async function loadResults() {
       try {
         const result =
-          await getQuiz(code);
+          (await getQuiz(code)) as {
+            quiz: QuizResult;
+          };
+
+        if (cancelled) {
+          return;
+        }
 
         setTitle(
-          result.quiz.title
+          result.quiz.title ||
+            "Quiz Results"
         );
 
         const sortedPlayers = [
           ...(result.quiz.players || []),
         ].sort(
-          (
-            a: Player,
-            b: Player
-          ) => b.score - a.score
+          (a, b) =>
+            b.score - a.score
         );
 
         setPlayers(
@@ -88,127 +69,58 @@ export default function ResultsPage() {
           error
         );
 
-        setPlayers([]);
+        if (!cancelled) {
+          setPlayers([]);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
 
     loadResults();
+
+    return () => {
+      cancelled = true;
+    };
   }, [code]);
 
-  // ==================================================
-  // PLAYER RESULT
-  // ==================================================
-
-  const myPlayer = useMemo(() => {
-    if (isHost || !playerName) {
-      return null;
-    }
-
-    return players.find(
-      (player) =>
-        player.name ===
-        playerName
-    );
-  }, [
-    players,
-    playerName,
-    isHost,
-  ]);
-
-  const myRank =
-    myPlayer
-      ? players.findIndex(
-          (player) =>
-            player.name ===
-            myPlayer.name
-        ) + 1
-      : null;
-
-  const myScore =
-    myPlayer?.score ?? 0;
-
-  // ==================================================
-  // STATS
-  // ==================================================
-
-  const winner =
-    players[0];
-
-  const highestScore =
-    winner?.score ?? 0;
-
-  const averageScore =
-    players.length > 0
-      ? Math.round(
-          players.reduce(
-            (
-              total,
-              player
-            ) =>
-              total +
-              player.score,
-            0
-          ) /
-            players.length
-        )
-      : 0;
-
-  const topThree =
-    players.slice(0, 3);
-
-  // ==================================================
-  // LOADING
-  // ==================================================
+  function playerKey(
+    player: Player,
+    index: number
+  ) {
+    return `${player.name}-${player.socketId || player.id || index}-${index}`;
+  }
 
   if (loading) {
     return (
       <main className="page-texture">
-
         <section className="center-page">
-
           <div className="form-card">
-
             <div className="form-kicker">
-              {isHost
-                ? "QUIZ COMPLETE"
-                : "RESULTS"}
+              FINAL RESULTS
             </div>
 
             <h1 className="form-title">
-              Calculating...
+              Loading leaderboard...
             </h1>
 
             <p className="form-description">
-              Preparing the final leaderboard.
+              Preparing the final scores.
             </p>
-
           </div>
-
         </section>
-
       </main>
     );
   }
 
-  // ==================================================
-  // MAIN
-  // ==================================================
-
   return (
     <main className="page-texture">
-
       <section className="quiz-shell">
-
-        {/* ==========================================
-            TOP BAR
-        ========================================== */}
-
+        {/* TOP BAR */}
         <div className="quiz-top">
-
           <div>
-
             <div className="progress">
               {title}
             </div>
@@ -219,24 +131,16 @@ export default function ResultsPage() {
                 marginTop: 7,
               }}
             >
-              {isHost
-                ? "Host results"
-                : "Quiz complete"}
+              Quiz complete
             </div>
-
           </div>
 
           <div className="timer">
             ✓
           </div>
-
         </div>
 
-
-        {/* ==========================================
-            HERO
-        ========================================== */}
-
+        {/* HEADER */}
         <motion.div
           initial={{
             opacity: 0,
@@ -248,30 +152,12 @@ export default function ResultsPage() {
           }}
           className="question-card"
         >
-
           <div className="question-number">
-            {isHost
-              ? "QUIZ COMPLETE"
-              : "FINAL RESULTS"}
+            FINAL RESULTS
           </div>
 
-
           <div className="mt-5 flex items-center gap-4">
-
-            <motion.div
-              initial={{
-                scale: 0.8,
-                rotate: -8,
-              }}
-              animate={{
-                scale: 1,
-                rotate: 0,
-              }}
-              transition={{
-                type: "spring",
-                stiffness: 220,
-                damping: 15,
-              }}
+            <div
               className="
                 flex
                 h-16
@@ -285,293 +171,25 @@ export default function ResultsPage() {
                 bg-[var(--accent-soft)]
               "
             >
-
-              {isHost ? (
-                <Crown
-                  size={28}
-                  className="text-[var(--accent)]"
-                />
-              ) : (
-                <Trophy
-                  size={28}
-                  className="text-[var(--accent)]"
-                />
-              )}
-
-            </motion.div>
-
+              <Trophy
+                size={28}
+                className="text-[var(--accent)]"
+              />
+            </div>
 
             <div className="min-w-0">
-
               <h1 className="question-text">
-                {isHost
-                  ? "That's a wrap."
-                  : "Quiz complete."}
+                Leaderboard
               </h1>
 
               <p className="score-small mt-2 truncate">
                 {title}
               </p>
-
             </div>
-
           </div>
-
-
-          {/* ========================================
-              PLAYER PERSONAL RESULT
-          ======================================== */}
-
-          {!isHost &&
-            myPlayer && (
-              <div className="mt-8">
-
-                <div
-                  className="
-                    rounded-3xl
-                    border
-                    border-[var(--accent)]
-                    bg-[var(--accent-soft)]
-                    p-5
-                  "
-                >
-
-                  <div className="flex items-end justify-between gap-4">
-
-                    <div>
-
-                      <p className="score-small">
-                        Your final score
-                      </p>
-
-                      <p className="mt-1 text-4xl font-semibold tracking-tight">
-                        {myScore.toLocaleString()}
-                      </p>
-
-                      <p className="mt-1 text-xs text-[var(--muted)]">
-                        points
-                      </p>
-
-                    </div>
-
-
-                    <div className="text-right">
-
-                      <p className="score-small">
-                        Final rank
-                      </p>
-
-                      <p className="mt-1 text-4xl font-semibold tracking-tight text-[var(--accent)]">
-                        #{myRank}
-                      </p>
-
-                    </div>
-
-                  </div>
-
-                </div>
-
-              </div>
-            )}
-
-
-          {/* ========================================
-              HOST STATS
-          ======================================== */}
-
-          {isHost && (
-            <div
-              className="
-                mt-8
-                grid
-                grid-cols-2
-                gap-3
-                sm:grid-cols-3
-              "
-            >
-
-              <StatCard
-                icon={<Users size={16} />}
-                label="Players"
-                value={players.length}
-              />
-
-              <StatCard
-                icon={<Trophy size={16} />}
-                label="Highest score"
-                value={highestScore}
-              />
-
-              <StatCard
-                icon={<Target size={16} />}
-                label="Average score"
-                value={averageScore}
-                className="col-span-2 sm:col-span-1"
-              />
-
-            </div>
-          )}
-
         </motion.div>
 
-
-        {/* ==========================================
-            PODIUM
-        ========================================== */}
-
-        {topThree.length > 0 && (
-          <motion.div
-            initial={{
-              opacity: 0,
-              y: 20,
-            }}
-            animate={{
-              opacity: 1,
-              y: 0,
-            }}
-            transition={{
-              delay: 0.12,
-            }}
-            className="question-card"
-          >
-
-            <div className="question-number">
-              TOP PLAYERS
-            </div>
-
-
-            <div
-              className="
-                mt-8
-                grid
-                grid-cols-1
-                gap-3
-                sm:grid-cols-3
-                sm:items-end
-              "
-            >
-
-              {topThree.map(
-                (
-                  player,
-                  index
-                ) => {
-
-                  const rank =
-                    index + 1;
-
-                  const isMe =
-                    !isHost &&
-                    player.name ===
-                      playerName;
-
-                  return (
-                    <motion.div
-                      key={
-                        player.id ||
-                        player.socketId ||
-                        `${player.name}-${index}`
-                      }
-                      initial={{
-                        opacity: 0,
-                        y: 15,
-                      }}
-                      animate={{
-                        opacity: 1,
-                        y: 0,
-                      }}
-                      transition={{
-                        delay:
-                          0.18 +
-                          index * 0.08,
-                      }}
-                      className={`
-                        relative
-                        rounded-3xl
-                        border
-                        p-5
-                        text-center
-                        ${
-                          rank === 1
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)] sm:order-2 sm:-translate-y-3"
-                            : "border-[var(--border)] bg-[var(--surface)]"
-                        }
-                        ${
-                          isMe
-                            ? "ring-1 ring-[var(--accent)]"
-                            : ""
-                        }
-                      `}
-                    >
-
-                      {rank === 1 && (
-                        <div className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-[var(--accent)] px-3 py-1 text-[9px] font-bold uppercase tracking-widest text-black">
-                          Winner
-                        </div>
-                      )}
-
-
-                      <div
-                        className={`
-                          mx-auto
-                          flex
-                          h-11
-                          w-11
-                          items-center
-                          justify-center
-                          rounded-2xl
-                          ${
-                            rank === 1
-                              ? "bg-[var(--accent)] text-black"
-                              : "bg-[var(--surface)] text-[var(--muted)]"
-                          }
-                        `}
-                      >
-
-                        {rank === 1 ? (
-                          <Crown size={20} />
-                        ) : (
-                          <Medal size={19} />
-                        )}
-
-                      </div>
-
-
-                      <p className="mt-4 truncate text-sm font-semibold">
-                        {player.name}
-                      </p>
-
-
-                      {isMe && (
-                        <p className="mt-1 text-[9px] font-semibold uppercase tracking-widest text-[var(--accent)]">
-                          You
-                        </p>
-                      )}
-
-
-                      <p className="mt-4 text-2xl font-semibold tabular-nums">
-                        {player.score.toLocaleString()}
-                      </p>
-
-                      <p className="text-[10px] text-[var(--muted)]">
-                        points
-                      </p>
-
-                    </motion.div>
-                  );
-                }
-              )}
-
-            </div>
-
-          </motion.div>
-        )}
-
-
-        {/* ==========================================
-            FULL LEADERBOARD
-        ========================================== */}
-
+        {/* LEADERBOARD */}
         <motion.div
           initial={{
             opacity: 0,
@@ -582,13 +200,11 @@ export default function ResultsPage() {
             y: 0,
           }}
           transition={{
-            delay: 0.22,
+            delay: 0.12,
           }}
           className="question-card"
         >
-
           <div className="flex items-center justify-between">
-
             <div className="question-number">
               LEADERBOARD
             </div>
@@ -599,46 +215,35 @@ export default function ResultsPage() {
                 ? "player"
                 : "players"}
             </span>
-
           </div>
 
-
           <div className="mt-5 overflow-hidden rounded-2xl border border-[var(--border)]">
-
             {players.length === 0 ? (
-
               <div className="p-8 text-center">
-
                 <p className="form-kicker">
                   No results
                 </p>
 
                 <p className="form-description mt-2">
-                  We couldn't find any players for this quiz.
+                  We couldn&apos;t find any
+                  players for this quiz.
                 </p>
-
               </div>
-
             ) : (
-
               players.map(
                 (
                   player,
                   index
                 ) => {
-
-                  const isMe =
-                    !isHost &&
-                    player.name ===
-                      playerName;
+                  const rank =
+                    index + 1;
 
                   return (
                     <motion.div
-                      key={
-                        player.id ||
-                        player.socketId ||
-                        `${player.name}-${index}`
-                      }
+                      key={playerKey(
+                        player,
+                        index
+                      )}
                       initial={{
                         opacity: 0,
                         x: -10,
@@ -649,10 +254,10 @@ export default function ResultsPage() {
                       }}
                       transition={{
                         delay:
-                          0.25 +
+                          0.15 +
                           index * 0.035,
                       }}
-                      className={`
+                      className="
                         flex
                         items-center
                         gap-3
@@ -662,91 +267,71 @@ export default function ResultsPage() {
                         py-4
                         last:border-0
                         sm:px-5
-                        ${
-                          isMe
-                            ? "bg-[var(--accent-soft)]"
-                            : ""
-                        }
-                      `}
+                      "
                     >
-
                       {/* RANK */}
-
                       <div
                         className={`
                           flex
-                          h-9
-                          w-9
+                          h-10
+                          w-10
                           shrink-0
                           items-center
                           justify-center
                           rounded-xl
-                          text-xs
-                          font-semibold
+                          text-sm
+                          font-bold
                           ${
-                            index === 0
+                            rank === 1
                               ? "bg-[var(--accent)] text-black"
-                              : index === 1
-                              ? "bg-white/10 text-white"
-                              : index === 2
-                              ? "bg-white/[0.07] text-white/70"
                               : "bg-[var(--surface)] text-[var(--muted)]"
                           }
                         `}
                       >
-                        {index + 1}
+                        {rank === 1 ? (
+                          <Trophy size={18} />
+                        ) : rank === 2 ? (
+                          <Medal size={18} />
+                        ) : rank === 3 ? (
+                          <Medal size={17} />
+                        ) : (
+                          rank
+                        )}
                       </div>
 
-
-                      {/* NAME */}
-
+                      {/* PLAYER */}
                       <div className="min-w-0 flex-1">
-
-                        <p className="truncate text-sm font-medium">
+                        <p className="truncate text-sm font-semibold">
                           {player.name}
                         </p>
 
-                        {isMe && (
-                          <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
-                            You
+                        {rank === 1 && (
+                          <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-widest text-[var(--accent)]">
+                            Winner
                           </p>
                         )}
-
                       </div>
 
-
                       {/* SCORE */}
-
                       <div className="text-right">
-
-                        <p className="text-sm font-semibold tabular-nums">
+                        <p className="text-base font-semibold tabular-nums">
                           {player.score.toLocaleString()}
                         </p>
 
                         <p className="text-[10px] text-[var(--muted)]">
                           points
                         </p>
-
                       </div>
-
                     </motion.div>
                   );
                 }
               )
-
             )}
-
           </div>
-
         </motion.div>
 
-
-        {/* ==========================================
-            ACTIONS
-        ========================================== */}
-
+        {/* ACTIONS */}
         <div className="flex flex-col gap-3 sm:flex-row">
-
           <Link
             href="/"
             className="btn btn-dark flex flex-1 items-center justify-center gap-2"
@@ -755,77 +340,15 @@ export default function ResultsPage() {
             Home
           </Link>
 
-
-          {isHost ? (
-
-            <Link
-              href="/create"
-              className="btn btn-primary flex flex-1 items-center justify-center gap-2"
-            >
-              <RotateCcw size={16} />
-              Create another quiz
-            </Link>
-
-          ) : (
-
-            <Link
-              href="/join"
-              className="btn btn-primary flex flex-1 items-center justify-center gap-2"
-            >
-              <RotateCcw size={16} />
-              Play again
-            </Link>
-
-          )}
-
+          <Link
+            href="/join"
+            className="btn btn-primary flex flex-1 items-center justify-center gap-2"
+          >
+            <RotateCcw size={16} />
+            Play again
+          </Link>
         </div>
-
       </section>
-
     </main>
-  );
-}
-
-
-/* ==================================================
-   STAT CARD
-================================================== */
-
-function StatCard({
-  icon,
-  label,
-  value,
-  className = "",
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: number;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`
-        rounded-2xl
-        border
-        border-[var(--border)]
-        bg-[var(--surface)]
-        p-4
-        ${className}
-      `}
-    >
-
-      <div className="flex items-center gap-2 text-[var(--muted)]">
-        {icon}
-
-        <span className="text-[10px] font-semibold uppercase tracking-wider">
-          {label}
-        </span>
-      </div>
-
-      <p className="mt-3 text-2xl font-semibold">
-        {value.toLocaleString()}
-      </p>
-
-    </div>
   );
 }

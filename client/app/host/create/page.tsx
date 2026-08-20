@@ -224,15 +224,33 @@ export default function CreateQuizPage() {
           hostId,
         });
 
+      const quizCode = result.quiz.code;
+
+      if (!quizCode) {
+        console.error(
+          "Unexpected createQuiz response:",
+          result
+        );
+
+        throw new Error(
+          "Quiz was created but no room code was returned."
+        );
+      }
+
       localStorage.setItem(
         "jigyasa_host_id",
         hostId
       );
 
-     router.push(
-  `/lobby/${result.quiz.code}?host=true`
-);
+      router.push(
+        `/lobby/${quizCode}?host=true`
+      );
     } catch (err) {
+      console.error(
+        "Create quiz error:",
+        err
+      );
+
       setError(
         err instanceof Error
           ? err.message
@@ -370,7 +388,7 @@ export default function CreateQuizPage() {
               {error}
             </div>
           )}
-        
+
           <button
             className="btn btn-primary form-submit"
             onClick={handleCreate}

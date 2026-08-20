@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import {
+  useParams,
+  useRouter,
+  useSearchParams,
+} from "next/navigation";
 import Link from "next/link";
 
 import { getSocket } from "@/lib/socket";
@@ -14,20 +18,51 @@ type Player = {
   score?: number;
 };
 
+type QuizInfo = {
+  code: string;
+  title: string;
+  status?: "lobby" | "question" | "finished";
+  players?: Player[];
+};
+
+type HostJoinedData = {
+  quiz?: QuizInfo;
+};
+
+type QuizJoinedData = {
+  quiz?: QuizInfo;
+};
+
+type SocketErrorData = {
+  message?: string;
+};
+
 export default function LobbyPage() {
   const params = useParams();
   const router = useRouter();
   const searchParams = useSearchParams();
 
   const code = String(params.code).toUpperCase();
-  const isHost = searchParams.get("host") === "true";
+  const isHost =
+    searchParams.get("host") === "true";
 
-  const [title, setTitle] = useState("Quiz");
-  const [players, setPlayers] = useState<Player[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
-  const [started, setStarted] = useState(false);
-  const [error, setError] = useState("");
+  const [title, setTitle] =
+    useState("Quiz");
+
+  const [players, setPlayers] =
+    useState<Player[]>([]);
+
+  const [loading, setLoading] =
+    useState(true);
+
+  const [starting, setStarting] =
+    useState(false);
+
+  const [started, setStarted] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
 
   useEffect(() => {
     const socket = getSocket();
@@ -39,11 +74,15 @@ export default function LobbyPage() {
     let cancelled = false;
 
     const hostId =
-      localStorage.getItem("jigyasa_host_id");
+      localStorage.getItem(
+        "jigyasa_host_id"
+      );
 
     const playerName =
       searchParams.get("name") ||
-      localStorage.getItem("jigyasa_player_name") ||
+      localStorage.getItem(
+        "jigyasa_player_name"
+      ) ||
       "";
 
     // ==================================================
@@ -52,23 +91,23 @@ export default function LobbyPage() {
 
     async function loadLobby() {
       try {
-        const response = await getQuiz(code);
+        const response =
+          await getQuiz(code);
 
-        if (cancelled) return;
+        if (cancelled) {
+          return;
+        }
 
         const quiz = response.quiz;
 
         setTitle(quiz.title);
-        setPlayers(quiz.players || []);
+        setPlayers(
+          quiz.players || []
+        );
 
         /*
-         * IMPORTANT:
-         *
-         * A host must NEVER be redirected to /quiz
-         * from this page.
-         *
-         * Even if the quiz has already started,
-         * the host remains in the control room.
+         * Host must remain in the lobby/control
+         * room even after the quiz starts.
          */
 
         if (isHost) {
@@ -76,14 +115,18 @@ export default function LobbyPage() {
             setError(
               "Host ID is missing. Please create a new quiz."
             );
+
             setLoading(false);
             return;
           }
 
-          socket.emit("join_host", {
-            code,
-            hostId,
-          });
+          socket.emit(
+            "join_host",
+            {
+              code,
+              hostId,
+            }
+          );
 
           setLoading(false);
           return;
@@ -93,13 +136,25 @@ export default function LobbyPage() {
         // PLAYER
         // ==============================================
 
-        if (quiz.status === "question") {
-          router.replace(`/quiz/${code}`);
+        if (
+          quiz.status ===
+          "question"
+        ) {
+          router.replace(
+            `/quiz/${code}`
+          );
+
           return;
         }
 
-        if (quiz.status === "finished") {
-          router.replace(`/results/${code}`);
+        if (
+          quiz.status ===
+          "finished"
+        ) {
+          router.replace(
+            `/results/${code}`
+          );
+
           return;
         }
 
@@ -107,6 +162,7 @@ export default function LobbyPage() {
           setError(
             "Player name is missing."
           );
+
           setLoading(false);
           return;
         }
@@ -116,10 +172,13 @@ export default function LobbyPage() {
           playerName
         );
 
-        socket.emit("join_quiz", {
-          code,
-          name: playerName,
-        });
+        socket.emit(
+          "join_quiz",
+          {
+            code,
+            name: playerName,
+          }
+        );
 
         setLoading(false);
       } catch (error) {
@@ -144,24 +203,34 @@ export default function LobbyPage() {
     const handlePlayersUpdated = (
       nextPlayers: Player[]
     ) => {
-      if (cancelled) return;
+      if (cancelled) {
+        return;
+      }
 
-      setPlayers(nextPlayers || []);
+      setPlayers(
+        nextPlayers || []
+      );
     };
 
     // ==================================================
     // HOST JOINED
     // ==================================================
 
-    const handleHostJoined = (data: any) => {
-      if (cancelled) return;
+    const handleHostJoined = (
+      data: HostJoinedData
+    ) => {
+      if (cancelled) {
+        return;
+      }
 
       setTitle(
-        data?.quiz?.title || "Quiz"
+        data.quiz?.title ||
+          "Quiz"
       );
 
       setPlayers(
-        data?.quiz?.players || []
+        data.quiz?.players ||
+          []
       );
 
       setLoading(false);
@@ -171,11 +240,16 @@ export default function LobbyPage() {
     // PLAYER JOINED
     // ==================================================
 
-    const handleQuizJoined = (data: any) => {
-      if (cancelled) return;
+    const handleQuizJoined = (
+      data: QuizJoinedData
+    ) => {
+      if (cancelled) {
+        return;
+      }
 
       setTitle(
-        data?.quiz?.title || "Quiz"
+        data.quiz?.title ||
+          "Quiz"
       );
 
       setLoading(false);
@@ -186,16 +260,18 @@ export default function LobbyPage() {
     // ==================================================
 
     const handleQuizStarted = () => {
-      if (cancelled) return;
+      if (cancelled) {
+        return;
+      }
 
       setStarting(false);
       setStarted(true);
 
       /*
-       * HOST STAYS HERE.
+       * Host stays here.
        *
-       * Player navigation happens through
-       * question_started.
+       * Players navigate when the server
+       * emits question_started.
        */
     };
 
@@ -204,15 +280,21 @@ export default function LobbyPage() {
     // ==================================================
 
     const handleQuestionStarted = () => {
-      if (cancelled) return;
+      if (cancelled) {
+        return;
+      }
 
       /*
        * Only players leave the lobby.
        *
-       * Host stays on /lobby/[code]?host=true
+       * Host remains on:
+       * /lobby/[code]?host=true
        */
+
       if (!isHost) {
-        router.replace(`/quiz/${code}`);
+        router.replace(
+          `/quiz/${code}`
+        );
       }
     };
 
@@ -221,17 +303,25 @@ export default function LobbyPage() {
     // ==================================================
 
     const handleQuizFinished = () => {
-      if (cancelled) return;
+      if (cancelled) {
+        return;
+      }
 
-      router.replace(`/results/${code}`);
+      router.replace(
+        `/results/${code}`
+      );
     };
 
     // ==================================================
     // ERROR
     // ==================================================
 
-    const handleError = (data: any) => {
-      if (cancelled) return;
+    const handleError = (
+      data: SocketErrorData
+    ) => {
+      if (cancelled) {
+        return;
+      }
 
       console.error(
         "Socket error:",
@@ -239,7 +329,7 @@ export default function LobbyPage() {
       );
 
       setError(
-        data?.message ||
+        data.message ||
           "Something went wrong."
       );
 
@@ -322,7 +412,12 @@ export default function LobbyPage() {
         handleError
       );
     };
-  }, [code, isHost, router, searchParams]);
+  }, [
+    code,
+    isHost,
+    router,
+    searchParams,
+  ]);
 
   // ==================================================
   // START QUIZ
@@ -333,6 +428,7 @@ export default function LobbyPage() {
       setError(
         "At least one player must join before starting."
       );
+
       return;
     }
 
@@ -341,9 +437,12 @@ export default function LobbyPage() {
     setError("");
     setStarting(true);
 
-    socket.emit("start_quiz", {
-      code,
-    });
+    socket.emit(
+      "start_quiz",
+      {
+        code,
+      }
+    );
   }
 
   // ==================================================
@@ -353,9 +452,12 @@ export default function LobbyPage() {
   function endQuiz() {
     const socket = getSocket();
 
-    socket.emit("end_quiz", {
-      code,
-    });
+    socket.emit(
+      "end_quiz",
+      {
+        code,
+      }
+    );
   }
 
   // ==================================================
@@ -394,10 +496,8 @@ export default function LobbyPage() {
 
   return (
     <main className="page-texture">
-
       <nav className="navbar">
         <div className="navbar-inner">
-
           <Link
             href="/"
             className="logo"
@@ -412,19 +512,13 @@ export default function LobbyPage() {
           <div className="room-code">
             {code}
           </div>
-
         </div>
       </nav>
 
-
       <section className="app-page">
-
-        {/* ==========================================
-            HEADER
-        ========================================== */}
+        {/* HEADER */}
 
         <div className="page-heading">
-
           <div>
             <div className="form-kicker">
               {isHost
@@ -448,22 +542,14 @@ export default function LobbyPage() {
               {players.length}
             </strong>
           </div>
-
         </div>
 
-
-        {/* ==========================================
-            MAIN GRID
-        ========================================== */}
+        {/* MAIN GRID */}
 
         <div className="lobby-layout">
-
-          {/* ========================================
-              ROOM
-          ======================================== */}
+          {/* ROOM */}
 
           <div className="panel">
-
             <div className="form-kicker">
               ROOM CODE
             </div>
@@ -478,92 +564,82 @@ export default function LobbyPage() {
                 : "Waiting for the host to start..."}
             </p>
 
+            {/* HOST CONTROLS */}
 
-            {/* ======================================
-                HOST CONTROLS
-            ====================================== */}
-
-            {isHost && !started && (
-              <button
-                className="btn btn-primary"
-                style={{
-                  width: "100%",
-                  marginTop: 25,
-                }}
-                onClick={startQuiz}
-                disabled={
-                  starting ||
-                  players.length === 0
-                }
-              >
-                {starting
-                  ? "Starting..."
-                  : "Start quiz →"}
-              </button>
-            )}
-
-
-            {isHost && started && (
-              <>
-
-                <div
-                  style={{
-                    marginTop: 24,
-                    padding: 16,
-                    borderRadius: 14,
-                    border:
-                      "1px solid var(--border)",
-                    background:
-                      "rgba(180,255,60,.08)",
-                  }}
-                >
-                  <strong>
-                    Quiz is live
-                  </strong>
-
-                  <p
-                    style={{
-                      marginTop: 5,
-                      color:
-                        "var(--muted)",
-                      fontSize: 13,
-                    }}
-                  >
-                    Players are answering
-                    independently.
-                  </p>
-                </div>
-
-
+            {isHost &&
+              !started && (
                 <button
-                  className="btn btn-dark"
+                  className="btn btn-primary"
                   style={{
                     width: "100%",
-                    marginTop: 15,
+                    marginTop: 25,
                   }}
-                  onClick={endQuiz}
+                  onClick={startQuiz}
+                  disabled={
+                    starting ||
+                    players.length ===
+                      0
+                  }
                 >
-                  End quiz →
+                  {starting
+                    ? "Starting..."
+                    : "Start quiz →"}
                 </button>
+              )}
 
-              </>
-            )}
+            {isHost &&
+              started && (
+                <>
+                  <div
+                    style={{
+                      marginTop: 24,
+                      padding: 16,
+                      borderRadius: 14,
+                      border:
+                        "1px solid var(--border)",
+                      background:
+                        "rgba(180,255,60,.08)",
+                    }}
+                  >
+                    <strong>
+                      Quiz is live
+                    </strong>
 
+                    <p
+                      style={{
+                        marginTop: 5,
+                        color:
+                          "var(--muted)",
+                        fontSize: 13,
+                      }}
+                    >
+                      Players are answering
+                      independently.
+                    </p>
+                  </div>
+
+                  <button
+                    className="btn btn-dark"
+                    style={{
+                      width: "100%",
+                      marginTop: 15,
+                    }}
+                    onClick={endQuiz}
+                  >
+                    End quiz →
+                  </button>
+                </>
+              )}
           </div>
 
-
-          {/* ========================================
-              PLAYERS
-          ======================================== */}
+          {/* PLAYERS */}
 
           <div className="panel">
-
             <div className="form-kicker">
               {players.length === 1
                 ? "1 PLAYER"
                 : `${players.length} PLAYERS`}
             </div>
-
 
             <div
               className="players"
@@ -571,9 +647,11 @@ export default function LobbyPage() {
                 marginTop: 18,
               }}
             >
-
               {players.map(
-                (player, index) => (
+                (
+                  player,
+                  index
+                ) => (
                   <div
                     className="player"
                     key={
@@ -586,9 +664,7 @@ export default function LobbyPage() {
                   </div>
                 )
               )}
-
             </div>
-
 
             {players.length === 0 && (
               <div
@@ -601,15 +677,10 @@ export default function LobbyPage() {
                 Waiting for players...
               </div>
             )}
-
           </div>
-
         </div>
 
-
-        {/* ==========================================
-            ERROR
-        ========================================== */}
+        {/* ERROR */}
 
         {error && (
           <div
@@ -628,9 +699,7 @@ export default function LobbyPage() {
             {error}
           </div>
         )}
-
       </section>
-
     </main>
   );
 }

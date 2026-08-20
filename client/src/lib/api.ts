@@ -10,6 +10,36 @@ export type Question = {
   duration: number;
 };
 
+export type Player = {
+  id?: string;
+  socketId: string;
+  name: string;
+  score: number;
+  answered?: boolean;
+};
+
+export type Quiz = {
+  id?: string;
+  code: string;
+  title: string;
+  hostId: string;
+  questions: Question[];
+  players: Player[];
+  status:
+    | "lobby"
+    | "question"
+    | "finished";
+  currentQuestion: number;
+  questionStartedAt:
+    | number
+    | string
+    | null;
+};
+
+export type QuizResponse = {
+  quiz: Quiz;
+};
+
 export async function createQuiz(data: {
   title: string;
   questions: Question[];
@@ -37,7 +67,20 @@ export async function createQuiz(data: {
     );
   }
 
-  return result;
+  /*
+   * The server currently returns the quiz
+   * object directly.
+   *
+   * Normalize it so the rest of the
+   * frontend always receives:
+   *
+   * {
+   *   quiz: {...}
+   * }
+   */
+  return {
+    quiz: result.quiz ?? result,
+  } as QuizResponse;
 }
 
 export async function getQuiz(
@@ -60,5 +103,17 @@ export async function getQuiz(
     );
   }
 
-  return result;
+  /*
+   * Normalize both possible server
+   * response shapes:
+   *
+   * { quiz: {...} }
+   *
+   * or
+   *
+   * {...}
+   */
+  return {
+    quiz: result.quiz ?? result,
+  } as QuizResponse;
 }
